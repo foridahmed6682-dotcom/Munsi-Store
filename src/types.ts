@@ -9,6 +9,7 @@ export interface Route {
   description?: string;
   createdAt?: string;
   updatedAt?: string;
+  updatedAtMs?: number;
   _isOfflinePending?: boolean;
 }
 
@@ -22,6 +23,7 @@ export interface Category {
   imageUrl?: string;
   createdAt?: string;
   updatedAt?: string;
+  updatedAtMs?: number;
   _isOfflinePending?: boolean;
 }
 
@@ -45,6 +47,8 @@ export interface AuthorizedUserEmail {
   phone?: string;
   addedAt?: string;
   addedBy?: string;
+  updatedAt?: string;
+  updatedAtMs?: number;
 }
 
 export interface CustomerDeliveryAddress {
@@ -88,6 +92,7 @@ export interface Shop {
   lng?: number;
   createdAt?: string;
   updatedAt?: string;
+  updatedAtMs?: number;
   _isOfflinePending?: boolean;
 }
 
@@ -113,6 +118,7 @@ export interface Product {
   rating?: number;
   description?: string;
   updatedAt?: string;
+  updatedAtMs?: number;
   _isOfflinePending?: boolean;
   _offlineBlobUrl?: string;
 }
@@ -249,6 +255,9 @@ export interface DueCollectionRecord {
   collectorRole?: UserRole;
   paymentMethod: PaymentMethod;
   notes?: string;
+  updatedAt?: string;
+  updatedAtMs?: number;
+  _isOfflinePending?: boolean;
 }
 
 export interface DailyMetrics {
@@ -349,6 +358,9 @@ export interface DailyExpenseRecord {
   note?: string;
   recordedBy?: string;
   recordedByRole?: UserRole;
+  updatedAt?: string;
+  updatedAtMs?: number;
+  _isOfflinePending?: boolean;
 }
 
 export interface StaffTargetConfig {

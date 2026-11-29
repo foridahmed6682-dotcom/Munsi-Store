@@ -66,6 +66,8 @@ const STORAGE_KEYS = {
   DELETED_CATEGORIES: 'dsr_deleted_categories_v1',
   DELETED_SUPPLIERS: 'dsr_deleted_suppliers_v1',
   DELETED_ROUTES: 'dsr_deleted_routes_v1',
+  DELETED_DUE_COLLECTIONS: 'dsr_deleted_due_collections_v1',
+  DELETED_DAILY_EXPENSES: 'dsr_deleted_daily_expenses_v1',
   CUSTOMER_DELIVERY_ADDRESS: 'munsi_customer_delivery_address_v1',
   DAILY_EXPENSES: 'dsr_daily_expenses_v1',
   STAFF_TARGETS: 'dsr_staff_targets_v1',
@@ -664,7 +666,48 @@ export function addDeletedRouteId(id: string) {
   safeSetLocalStorage(STORAGE_KEYS.DELETED_ROUTES, JSON.stringify(Array.from(set)));
 }
 
-export function unblockDeletedEntityId(type: 'products' | 'shops' | 'orders' | 'categories' | 'routes', id: string) {
+export function getDeletedDueCollectionIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.DELETED_DUE_COLLECTIONS);
+    if (raw !== null) {
+      const list: string[] = JSON.parse(raw);
+      return new Set(Array.isArray(list) ? list : []);
+    }
+    return new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+export function addDeletedDueCollectionId(id: string) {
+  const set = getDeletedDueCollectionIds();
+  set.add(id);
+  safeSetLocalStorage(STORAGE_KEYS.DELETED_DUE_COLLECTIONS, JSON.stringify(Array.from(set)));
+}
+
+export function getDeletedDailyExpenseIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.DELETED_DAILY_EXPENSES);
+    if (raw !== null) {
+      const list: string[] = JSON.parse(raw);
+      return new Set(Array.isArray(list) ? list : []);
+    }
+    return new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+export function addDeletedDailyExpenseId(id: string) {
+  const set = getDeletedDailyExpenseIds();
+  set.add(id);
+  safeSetLocalStorage(STORAGE_KEYS.DELETED_DAILY_EXPENSES, JSON.stringify(Array.from(set)));
+}
+
+export function unblockDeletedEntityId(
+  type: 'products' | 'shops' | 'orders' | 'categories' | 'routes' | 'dueCollections' | 'dailyExpenses',
+  id: string
+) {
   if (!id) return;
   const keyMap: Record<string, string> = {
     products: STORAGE_KEYS.DELETED_PRODUCTS,
@@ -672,6 +715,8 @@ export function unblockDeletedEntityId(type: 'products' | 'shops' | 'orders' | '
     orders: STORAGE_KEYS.DELETED_ORDERS,
     categories: STORAGE_KEYS.DELETED_CATEGORIES,
     routes: STORAGE_KEYS.DELETED_ROUTES,
+    dueCollections: STORAGE_KEYS.DELETED_DUE_COLLECTIONS,
+    dailyExpenses: STORAGE_KEYS.DELETED_DAILY_EXPENSES,
   };
   const key = keyMap[type];
   if (!key) return;
@@ -687,7 +732,10 @@ export function unblockDeletedEntityId(type: 'products' | 'shops' | 'orders' | '
   } catch {}
 }
 
-export function unblockActiveRemoteIds(type: 'products' | 'shops' | 'orders' | 'categories' | 'routes', ids: string[]) {
+export function unblockActiveRemoteIds(
+  type: 'products' | 'shops' | 'orders' | 'categories' | 'routes' | 'dueCollections' | 'dailyExpenses',
+  ids: string[]
+) {
   if (!Array.isArray(ids) || ids.length === 0) return;
   const keyMap: Record<string, string> = {
     products: STORAGE_KEYS.DELETED_PRODUCTS,
@@ -695,6 +743,8 @@ export function unblockActiveRemoteIds(type: 'products' | 'shops' | 'orders' | '
     orders: STORAGE_KEYS.DELETED_ORDERS,
     categories: STORAGE_KEYS.DELETED_CATEGORIES,
     routes: STORAGE_KEYS.DELETED_ROUTES,
+    dueCollections: STORAGE_KEYS.DELETED_DUE_COLLECTIONS,
+    dailyExpenses: STORAGE_KEYS.DELETED_DAILY_EXPENSES,
   };
   const key = keyMap[type];
   if (!key) return;
@@ -728,6 +778,8 @@ export function prepareDeletedIdsForRestore(
     orders?: Order[];
     categories?: Category[];
     routes?: Route[];
+    dueCollections?: DueCollectionRecord[];
+    dailyExpenses?: DailyExpenseRecord[];
   },
   mode: 'replace' | 'merge' = 'replace'
 ) {
@@ -740,7 +792,7 @@ export function prepareDeletedIdsForRestore(
     if (!Array.isArray(incomingItems)) return;
     const incomingIds = new Set(incomingItems.map((x) => x?.id).filter(Boolean));
     const nextDeleted = new Set(currentDeleted);
-    if (mode === 'replace' && incomingItems.length > 0) {
+    if (mode === 'replace') {
       currentItems.forEach((item) => {
         if (item?.id && !incomingIds.has(item.id)) {
           nextDeleted.add(item.id);
@@ -756,6 +808,8 @@ export function prepareDeletedIdsForRestore(
   syncDeletedSet(STORAGE_KEYS.DELETED_ORDERS, getDeletedOrderIds(), getOrders(), backupData.orders);
   syncDeletedSet(STORAGE_KEYS.DELETED_CATEGORIES, getDeletedCategoryIds(), getCategories(), backupData.categories);
   syncDeletedSet(STORAGE_KEYS.DELETED_ROUTES, getDeletedRouteIds(), getRoutes(), backupData.routes);
+  syncDeletedSet(STORAGE_KEYS.DELETED_DUE_COLLECTIONS, getDeletedDueCollectionIds(), getDueCollections(), backupData.dueCollections);
+  syncDeletedSet(STORAGE_KEYS.DELETED_DAILY_EXPENSES, getDeletedDailyExpenseIds(), getDailyExpenses(), backupData.dailyExpenses);
 }
 
 export function isInitialSeedDone(): boolean {
@@ -894,6 +948,8 @@ export async function initializeStorageFromIndexedDB(): Promise<{
     const delCategories = getDeletedCategoryIds();
     const delRoutes = getDeletedRouteIds();
     const delSuppliers = getDeletedSupplierIds();
+    const delDueCollections = getDeletedDueCollectionIds();
+    const delDailyExpenses = getDeletedDailyExpenseIds();
 
     memoryProductsCache = prods.filter((p) => p && !delProducts.has(p.id));
     memoryShopsCache = shops.filter((s) => s && !delShops.has(s.id));
@@ -903,8 +959,8 @@ export async function initializeStorageFromIndexedDB(): Promise<{
       (routes.length > 0 ? routes : DEFAULT_ROUTES).filter((r) => r && !delRoutes.has(r.id))
     );
     memorySuppliersCache = suppliers.filter((s) => s && !delSuppliers.has(s.id));
-    memoryDueCollectionsCache = dueCollections;
-    memoryDailyExpensesCache = dailyExpenses;
+    memoryDueCollectionsCache = dueCollections.filter((d) => d && !delDueCollections.has(d.id));
+    memoryDailyExpensesCache = dailyExpenses.filter((e) => e && !delDailyExpenses.has(e.id));
 
     // Strip ephemeral _offlineBlobUrl when persisting to IndexedDB products store
     const cleanProductsForIdb = memoryProductsCache.map(({ _offlineBlobUrl, ...rest }) => rest);
@@ -1182,31 +1238,27 @@ function normalizeRouteMatchKey(r: Route): string {
 
 export function deduplicateRoutes(routes: Route[]): Route[] {
   const valid = (routes || []).filter((r) => r && r.id);
-  const hasRealCloudRoutes = valid.some((r) => !STARTER_ROUTE_IDS.has(r.id));
-  const filtered = hasRealCloudRoutes ? valid.filter((r) => !STARTER_ROUTE_IDS.has(r.id)) : valid;
-
   const map = new Map<string, Route>();
-  for (const r of filtered) {
+  for (const r of valid) {
     const key = normalizeRouteMatchKey(r);
     const existing = map.get(key);
     if (!existing) {
       map.set(key, r);
       continue;
     }
-    const existingTime = new Date(existing.createdAt || 0).getTime() || Number.MAX_SAFE_INTEGER;
-    const nextTime = new Date(r.createdAt || 0).getTime() || Number.MAX_SAFE_INTEGER;
-    // Prefer the canonical earlier-created route ID while preserving richer description
-    if (nextTime < existingTime) {
-      map.set(key, {
-        ...r,
-        description: r.description || existing.description || '',
-      });
-    } else {
-      map.set(key, {
-        ...existing,
-        description: existing.description || r.description || '',
-      });
-    }
+    const existingUpdated = new Date((existing as any).updatedAt || existing.createdAt || 0).getTime() || 0;
+    const nextUpdated = new Date((r as any).updatedAt || r.createdAt || 0).getTime() || 0;
+    // Prefer canonical earlier-created ID while keeping the newer description/metadata
+    const existingCreated = new Date(existing.createdAt || 0).getTime() || Number.MAX_SAFE_INTEGER;
+    const nextCreated = new Date(r.createdAt || 0).getTime() || Number.MAX_SAFE_INTEGER;
+    const canonical = nextCreated < existingCreated ? r : existing;
+    const fresher = nextUpdated >= existingUpdated ? r : existing;
+    map.set(key, {
+      ...canonical,
+      ...fresher,
+      id: canonical.id,
+      description: fresher.description || canonical.description || '',
+    });
   }
   return Array.from(map.values());
 }
@@ -1375,15 +1427,19 @@ export function addOrUpdateShop(shop: Shop): Shop {
   } catch {
     // ignore
   }
+  const stampedShop: Shop = {
+    ...shop,
+    updatedAt: shop.updatedAt || new Date().toISOString(),
+  };
   const shops = getShops();
-  const idx = shops.findIndex((s) => s.id === shop.id);
+  const idx = shops.findIndex((s) => s.id === stampedShop.id);
   if (idx >= 0) {
-    shops[idx] = shop;
+    shops[idx] = stampedShop;
   } else {
-    shops.unshift(shop);
+    shops.unshift(stampedShop);
   }
   saveShops(shops);
-  return shop;
+  return stampedShop;
 }
 
 export function getLocalDateISO(date: Date = new Date()): string {
@@ -1541,15 +1597,18 @@ export function recordDuePayment(shopId: string, amount: number, paymentMethod: 
   const shop = shops.find((s) => s.id === shopId);
   const shopName = shop ? shop.name : 'Unknown Shop';
 
+  const nowIso = new Date().toISOString();
   const record: DueCollectionRecord = {
-    id: `col-${Date.now()}`,
+    id: `col-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     shopId,
     shopName,
     amount,
-    date: new Date().toISOString(),
+    date: nowIso,
+    updatedAt: nowIso,
     paymentMethod,
     notes,
   };
+  unblockDeletedEntityId('dueCollections', record.id);
 
   const collections = getDueCollections();
   collections.unshift(record);
@@ -1718,9 +1777,11 @@ export function deleteCustomerDeliveryAddress(): void {
 }
 
 export function saveDueCollections(collections: DueCollectionRecord[]): void {
-  memoryDueCollectionsCache = collections;
+  const deletedIds = getDeletedDueCollectionIds();
+  const clean = (collections || []).filter((c) => c && !deletedIds.has(c.id));
+  memoryDueCollectionsCache = clean;
   if (isIndexedDBSupported()) {
-    saveItemsToIndexedDB('dueCollections', collections).catch(() => {});
+    saveItemsToIndexedDB('dueCollections', clean).catch(() => {});
   }
 }
 
@@ -1732,39 +1793,58 @@ export function getDailyExpenses(): DailyExpenseRecord[] {
 }
 
 export function saveDailyExpenses(expenses: DailyExpenseRecord[]): void {
-  memoryDailyExpensesCache = expenses;
+  const deletedIds = getDeletedDailyExpenseIds();
+  const clean = (expenses || []).filter((e) => e && !deletedIds.has(e.id));
+  memoryDailyExpensesCache = clean;
   if (isIndexedDBSupported()) {
-    saveItemsToIndexedDB('dailyExpenses', expenses).catch(() => {});
+    saveItemsToIndexedDB('dailyExpenses', clean).catch(() => {});
   }
 }
 
 export function saveDailyExpense(expense: DailyExpenseRecord): DailyExpenseRecord {
+  unblockDeletedEntityId('dailyExpenses', expense.id);
+  const stamped: DailyExpenseRecord = {
+    ...expense,
+    updatedAt: (expense as any).updatedAt || new Date().toISOString(),
+  };
   const list = getDailyExpenses();
-  const idx = list.findIndex((x) => x.id === expense.id);
+  const idx = list.findIndex((x) => x.id === stamped.id);
   if (idx >= 0) {
-    list[idx] = expense;
+    list[idx] = stamped;
   } else {
-    list.unshift(expense);
+    list.unshift(stamped);
   }
   saveDailyExpenses(list);
-  return expense;
+  return stamped;
 }
 
 export function deleteDailyExpense(id: string): void {
+  addDeletedDailyExpenseId(id);
   const list = getDailyExpenses().filter((x) => x.id !== id);
   saveDailyExpenses(list);
+  if (isIndexedDBSupported()) {
+    deleteItemFromIndexedDB('dailyExpenses', id).catch(() => {});
+  }
 }
 
 export function deleteDueCollection(id: string): void {
+  addDeletedDueCollectionId(id);
   const list = getDueCollections().filter((x) => x.id !== id);
   saveDueCollections(list);
+  if (isIndexedDBSupported()) {
+    deleteItemFromIndexedDB('dueCollections', id).catch(() => {});
+  }
 }
 
 export function deleteDueCollectionsBatchLocal(ids: string[]): DueCollectionRecord[] {
   const idsSet = new Set(ids);
+  ids.forEach((id) => addDeletedDueCollectionId(id));
   const current = getDueCollections();
   const remaining = current.filter((x) => !idsSet.has(x.id));
   saveDueCollections(remaining);
+  if (isIndexedDBSupported()) {
+    ids.forEach((id) => deleteItemFromIndexedDB('dueCollections', id).catch(() => {}));
+  }
   return remaining;
 }
 
@@ -1835,6 +1915,7 @@ export function deleteAllRoutesLocal(): string[] {
 export function deleteAllDailyExpensesLocal(): string[] {
   const current = getDailyExpenses();
   const ids = current.map((e) => e.id);
+  ids.forEach((id) => addDeletedDailyExpenseId(id));
   saveDailyExpenses([]);
   try {
     localStorage.removeItem(STORAGE_KEYS.DAILY_EXPENSES);
@@ -1845,6 +1926,7 @@ export function deleteAllDailyExpensesLocal(): string[] {
 export function deleteAllDueCollectionsLocal(): string[] {
   const current = getDueCollections();
   const ids = current.map((c) => c.id);
+  ids.forEach((id) => addDeletedDueCollectionId(id));
   saveDueCollections([]);
   try {
     localStorage.removeItem(STORAGE_KEYS.COLLECTIONS);

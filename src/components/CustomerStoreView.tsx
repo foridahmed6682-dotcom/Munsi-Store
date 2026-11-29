@@ -320,6 +320,7 @@ export const CustomerStoreView: React.FC<CustomerStoreViewProps> = ({
   const [addressSaveSuccess, setAddressSaveSuccess] = useState('');
   const [showAccEmailLogin, setShowAccEmailLogin] = useState(false);
   const [accLoginEmail, setAccLoginEmail] = useState('');
+  const [accLoginError, setAccLoginError] = useState('');
   const [accLoginLoading, setAccLoginLoading] = useState(false);
 
   useEffect(() => {
@@ -1577,6 +1578,7 @@ export const CustomerStoreView: React.FC<CustomerStoreViewProps> = ({
                       if (!accLoginEmail.trim() || !accLoginEmail.includes('@')) return;
                       try {
                         setAccLoginLoading(true);
+                        setAccLoginError('');
                         const res = await directEmailSignIn(accLoginEmail.trim(), accName.trim());
                         if (res && onUserLoggedIn) {
                           onUserLoggedIn({
@@ -1589,21 +1591,36 @@ export const CustomerStoreView: React.FC<CustomerStoreViewProps> = ({
                           });
                           setShowAccEmailLogin(false);
                         }
+                      } catch (err: any) {
+                        setAccLoginError(err?.message || 'লগইন সম্পন্ন করা যায়নি। আবার চেষ্টা করুন।');
                       } finally {
                         setAccLoginLoading(false);
                       }
                     }}
                     className="bg-white rounded-3xl p-5 border border-[#ECECEC] shadow-2xs space-y-3"
                   >
-                    <h4 className="font-black text-sm text-[#111111]">
-                      জিমেইল অ্যাড্রেস দিয়ে সরাসরি লগইন করুন
-                    </h4>
+                    <div>
+                      <h4 className="font-black text-sm text-[#111111]">
+                        কাস্টমার জিমেইল দিয়ে সরাসরি লগইন
+                      </h4>
+                      <p className="text-[11px] text-[#6B7280] mt-0.5">
+                        এডমিন/এসআর/ডিএসআর হলে উপরের Google লগইন বাটন ব্যবহার করুন।
+                      </p>
+                    </div>
+                    {accLoginError && (
+                      <p className="text-xs font-bold text-rose-600 bg-rose-50 px-3 py-2 rounded-xl border border-rose-200">
+                        {accLoginError}
+                      </p>
+                    )}
                     <div className="flex flex-col sm:flex-row gap-2">
                       <input
                         type="email"
                         required
                         value={accLoginEmail}
-                        onChange={(e) => setAccLoginEmail(e.target.value)}
+                        onChange={(e) => {
+                          setAccLoginEmail(e.target.value);
+                          setAccLoginError('');
+                        }}
                         placeholder="আপনার জিমেইল লিখুন (যেমন: example@gmail.com)"
                         className="flex-1 bg-[#F9FAFB] border border-[#ECECEC] rounded-xl px-3.5 py-2.5 text-xs font-medium outline-none focus:border-[#E21E26]"
                       />

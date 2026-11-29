@@ -799,12 +799,15 @@ export const Header: React.FC<HeaderProps> = ({
             <div className="relative flex py-1 items-center">
               <div className="grow border-t border-neutral-200"></div>
               <span className="shrink mx-3 text-[10px] font-bold text-neutral-400 uppercase">
-                অথবা সরাসরি জিমেইল লিখুন
+                ক্রেতা হিসেবে সরাসরি জিমেইল লিখুন
               </span>
               <div className="grow border-t border-neutral-200"></div>
             </div>
+            <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-1.5 font-semibold">
+              বিঃদ্রঃ এডমিন, এসআর ও ডিএসআর একাউন্টের জন্য উপরের Google পপ-আপ লগইন বাধ্যতামূলক।
+            </p>
 
-            {/* Option 2: Direct Gmail Input (works in all mobile browsers & webviews) */}
+            {/* Option 2: Direct Gmail Input (Customer fallback for mobile browsers & webviews) */}
             <form onSubmit={handleDirectEmailSubmit} className="space-y-3">
               <div>
                 <label className="block text-xs font-bold text-neutral-800 mb-1">

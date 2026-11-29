@@ -41,6 +41,8 @@ import {
   getDeletedOrderIds,
   getDeletedCategoryIds,
   getDeletedRouteIds,
+  getDeletedDueCollectionIds,
+  getDeletedDailyExpenseIds,
   getDueCollections,
   saveDueCollections,
   getDailyExpenses,
@@ -111,11 +113,16 @@ import {
   fetchServerDatabaseMirror,
   pushBulkDataToServerMirror,
   readFirestoreCatalogDirect,
+  readFirestoreDocDirect,
   writeFirestoreCatalogDirect,
   setRestoreCooldown,
   flushOfflinePendingActionsToFirebase,
   restoreBulkDataToFirestore,
-  resetFirestoreQuotaCircuitBreakers
+  resetFirestoreQuotaCircuitBreakers,
+  applyShopDueDeltaInCloud,
+  applyProductStockDeltaInCloud,
+  absorbMirrorTombstones,
+  getCombinedDeletedIds
 } from './lib/firebase';
 import { getStoredGoogleToken } from './lib/firebaseAuth';
 import {
@@ -186,6 +193,20 @@ import {
   syncBulkOrdersToEngine,
 } from './lib/twoWaySyncEngine';
 
+const makeDeterministicId = (prefix: string, label: string): string => {
+  const normalized = label.trim().toLowerCase().replace(/\s+/g, '-');
+  let hash = 0;
+  for (let i = 0; i < normalized.length; i++) {
+    hash = ((hash << 5) - hash + normalized.charCodeAt(i)) | 0;
+  }
+  const asciiSlug = normalized
+    .replace(/[^a-z0-9-]/g, '')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 24);
+  return `${prefix}-${asciiSlug || 'bn'}-${Math.abs(hash).toString(36)}`;
+};
+
 export default function App() {
   // PWA Install Hook
   const { deferredPrompt, isInstalled: isAppInstalled, install: installPWA } = usePWAInstall();
@@ -218,13 +239,14 @@ export default function App() {
   const [businessInfo, setBusinessInfo] = useState<BusinessInfo>(getBusinessInfo());
 
   const isActualAdmin =
-    userProfile?.role === 'admin' ||
-    isMainSuperAdmin(userProfile?.email) ||
-    authorizedEmails.some(
-      (a) =>
-        a.email?.toLowerCase().trim() === userProfile?.email?.toLowerCase().trim() &&
-        a.role === 'admin'
-    );
+    !userProfile?.uid?.startsWith('usr_') &&
+    (userProfile?.role === 'admin' ||
+      isMainSuperAdmin(userProfile?.email) ||
+      authorizedEmails.some(
+        (a) =>
+          a.email?.toLowerCase().trim() === userProfile?.email?.toLowerCase().trim() &&
+          a.role === 'admin'
+      ));
 
   // Sync state
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
@@ -526,53 +548,71 @@ export default function App() {
     // Subscribe to Firestore Real-time Collections (if online)
     seedInitialCloudDataIfEmpty();
 
-    // Sync with Server-Side & Firestore Write-Channel Mirror: Firebase (remote) has TOP PRIORITY
-    const mergeById = <T extends Record<string, any>>(localArr: T[], remoteArr: T[], deletedIds: Set<string>, idKey = 'id'): T[] => {
+    // Sync with Server-Side & Firestore Write-Channel Mirror: LWW with tombstone & image priority guards
+    const mergeById = <T extends Record<string, any>>(
+      localArr: T[],
+      remoteArr: T[],
+      deletedIds: Set<string>,
+      idKey = 'id',
+      isServerAuthoritative = false
+    ): T[] => {
       if (!Array.isArray(remoteArr)) return localArr || [];
       if (remoteArr.length === 0 && (!localArr || localArr.length === 0)) return [];
+
+      const getItemTimeMs = (item: any): number => {
+        if (!item) return 0;
+        if (typeof item.updatedAtMs === 'number' && !isNaN(item.updatedAtMs) && item.updatedAtMs > 0) {
+          return item.updatedAtMs;
+        }
+        if (item.updatedAt) {
+          const parsed = new Date(item.updatedAt).getTime();
+          if (!isNaN(parsed) && parsed > 0) return parsed;
+        }
+        return 0;
+      };
+
+      const cleanImg = (u: any): string => (typeof u === 'string' && !u.startsWith('blob:') ? u : '');
 
       const map = new Map<string, T>();
       const localMap = new Map<string, T>();
 
       (localArr || []).forEach((item) => {
         const key = item?.[idKey] ? String(item[idKey]) : '';
-        if (key && !deletedIds.has(key)) {
+        if (key && !deletedIds.has(key) && !isEntityPendingDelete(key)) {
           localMap.set(key, item);
         }
       });
 
-      // 1. Remote (Firebase) items are authoritative: all remote properties overwrite local properties
+      // 1. Merge remote entries using timestamp LWW while protecting offline-pending local edits
       remoteArr.forEach((remoteItem) => {
         const key = remoteItem?.[idKey] ? String(remoteItem[idKey]) : '';
         if (!key) return;
 
-        // If this item was deleted or is pending deletion, NEVER resurrect it!
+        // Never resurrect locally deleted / tombstoned / pending-delete items
         if (deletedIds.has(key) || isEntityPendingDelete(key)) return;
 
         const localItem = localMap.get(key);
         if (localItem) {
           const isLocalPending = (localItem as any)._isOfflinePending === true;
-          const localTime = (localItem as any).updatedAt ? new Date((localItem as any).updatedAt).getTime() : 0;
-          const remoteTime = (remoteItem as any).updatedAt ? new Date((remoteItem as any).updatedAt).getTime() : 0;
+          const localTime = getItemTimeMs(localItem);
+          const remoteTime = getItemTimeMs(remoteItem);
 
-          // If local has pending modifications or was updated more recently: Local WINS and never reverts!
-          const localWins = isLocalPending || (localTime > 0 && localTime >= remoteTime);
+          const localWins = !isServerAuthoritative
+            ? true
+            : isLocalPending || (localTime > 0 && (remoteTime === 0 || localTime >= remoteTime));
 
           const base = localWins ? remoteItem : localItem;
           const winner = localWins ? localItem : remoteItem;
 
-          const isRemoteClean = remoteItem.imageUrl && !remoteItem.imageUrl.startsWith('blob:') && (remoteItem.imageUrl.startsWith('http') || remoteItem.imageUrl.startsWith('/uploads/') || remoteItem.imageUrl.startsWith('data:'));
-          const isLocalClean = localItem.imageUrl && !localItem.imageUrl.startsWith('blob:') && (localItem.imageUrl.startsWith('http') || localItem.imageUrl.startsWith('/uploads/') || localItem.imageUrl.startsWith('data:'));
+          const remoteImage = cleanImg(remoteItem.imageUrl);
+          const localImage = cleanImg(localItem.imageUrl);
 
           let validImage = '';
-          if (isRemoteClean) {
-            validImage = remoteItem.imageUrl;
-          } else if (isLocalClean) {
-            validImage = localItem.imageUrl;
-          } else if (remoteItem.imageUrl && !remoteItem.imageUrl.startsWith('blob:')) {
-            validImage = remoteItem.imageUrl;
-          } else if (localItem.imageUrl && !localItem.imageUrl.startsWith('blob:')) {
-            validImage = localItem.imageUrl;
+          if (localWins) {
+            validImage = localImage;
+          } else {
+            // When remote wins, keep local base64 image ONLY if remote stripped large inline data: URL
+            validImage = remoteImage || (localImage.startsWith('data:') ? localImage : '');
           }
 
           const preservedOfflineBlob = getCachedOfflineObjectUrl(key) || localItem._offlineBlobUrl;
@@ -590,11 +630,11 @@ export default function App() {
         }
       });
 
-      // 2. Only keep local items if they were created offline on this device and are explicitly pending sync
+      // 2. Keep local-only items if offline-pending or if mirror is non-authoritative fallback
       localMap.forEach((localItem, key) => {
-        if (map.has(key) || deletedIds.has(key)) return;
+        if (map.has(key) || deletedIds.has(key) || isEntityPendingDelete(key)) return;
         const isPending = (localItem as any)._isOfflinePending === true;
-        if (isPending) {
+        if (!isServerAuthoritative || isPending) {
           map.set(key, localItem);
         }
       });
@@ -639,50 +679,66 @@ export default function App() {
       }
 
       try {
-        // Safe read-only sync on mount: we never push stale local data to overwrite remote!
+        // Safe read-only sync on mount: absorb tombstones & reconcile with live mirror
         const mirror = await fetchServerDatabaseMirror();
         if (!isDisposed && mirror) {
+          if (mirror.tombstones && typeof mirror.tombstones === 'object') {
+            absorbMirrorTombstones(mirror.tombstones);
+          }
+          const isLiveMirror = Boolean(mirror._fromLiveMirror);
           let updatedAny = false;
-          if (Array.isArray(mirror.products) && mirror.products.length > 0) {
-            const merged = mergeById(getProducts(), mirror.products, getDeletedProductIds());
+          if (Array.isArray(mirror.products) && (isLiveMirror || mirror.products.length > 0)) {
+            const merged = mergeById(getProducts(), mirror.products, getCombinedDeletedIds('products'), 'id', isLiveMirror);
             saveProducts(merged);
             setProducts(getProducts());
             updatedAny = true;
           }
-          if (Array.isArray(mirror.shops) && mirror.shops.length > 0) {
-            const merged = mergeById(getShops(), mirror.shops, getDeletedShopIds());
+          if (Array.isArray(mirror.shops) && (isLiveMirror || mirror.shops.length > 0)) {
+            const merged = mergeById(getShops(), mirror.shops, getCombinedDeletedIds('shops'), 'id', isLiveMirror);
             saveShops(merged);
             setShops(merged);
             updatedAny = true;
           }
-          if (Array.isArray(mirror.orders) && mirror.orders.length > 0) {
-            const merged = mergeById(getOrders(), mirror.orders, getDeletedOrderIds());
+          if (Array.isArray(mirror.orders) && (isLiveMirror || mirror.orders.length > 0)) {
+            const merged = mergeById(getOrders(), mirror.orders, getCombinedDeletedIds('orders'), 'id', isLiveMirror);
             merged.sort((a, b) => new Date(b.orderDate).getTime() - new Date(a.orderDate).getTime());
             saveOrders(merged);
             setOrders(merged);
             updatedAny = true;
           }
-          if (Array.isArray(mirror.categories) && mirror.categories.length > 0) {
-            const merged = mergeById(getCategories(), mirror.categories, getDeletedCategoryIds());
+          if (Array.isArray(mirror.categories) && (isLiveMirror || mirror.categories.length > 0)) {
+            const merged = mergeById(getCategories(), mirror.categories, getCombinedDeletedIds('categories'), 'id', isLiveMirror);
             saveCategories(merged);
             setCategories(merged);
             updatedAny = true;
           }
-          if (Array.isArray(mirror.routes) && mirror.routes.length > 0) {
-            const merged = mergeById(getRoutes(), mirror.routes, getDeletedRouteIds());
+          if (Array.isArray(mirror.routes) && (isLiveMirror || mirror.routes.length > 0)) {
+            const merged = mergeById(getRoutes(), mirror.routes, getCombinedDeletedIds('routes'), 'id', isLiveMirror);
             saveRoutes(merged);
             setRoutes(merged);
             updatedAny = true;
           }
-          if (Array.isArray(mirror.dueCollections) && mirror.dueCollections.length > 0) {
-            const merged = mergeById(getDueCollections(), mirror.dueCollections, new Set());
+          if (Array.isArray(mirror.dueCollections) && (isLiveMirror || mirror.dueCollections.length > 0)) {
+            const merged = mergeById(
+              getDueCollections(),
+              mirror.dueCollections,
+              getCombinedDeletedIds('dueCollections'),
+              'id',
+              isLiveMirror
+            );
             merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
             saveDueCollections(merged);
             setDueCollections(merged);
             updatedAny = true;
           }
-          if (Array.isArray(mirror.dailyExpenses) && mirror.dailyExpenses.length > 0) {
-            const merged = mergeById(getDailyExpenses(), mirror.dailyExpenses, new Set());
+          if (Array.isArray(mirror.dailyExpenses) && (isLiveMirror || mirror.dailyExpenses.length > 0)) {
+            const merged = mergeById(
+              getDailyExpenses(),
+              mirror.dailyExpenses,
+              getCombinedDeletedIds('dailyExpenses'),
+              'id',
+              isLiveMirror
+            );
             merged.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
             saveDailyExpenses(merged);
             setDailyExpenses(merged);
@@ -749,9 +805,9 @@ export default function App() {
           saveAuthorizedEmails(cloudAuths);
           setAuthorizedEmails(cloudAuths);
 
-          // Reactive role check for current logged in profile
+          // Reactive role check for authenticated Firebase users only (never auto-elevate unverified usr_ email profiles)
           const currentStoredUser = getUserProfile();
-          if (currentStoredUser?.email) {
+          if (currentStoredUser?.email && !currentStoredUser.uid?.startsWith('usr_')) {
             const emailClean = currentStoredUser.email.toLowerCase().trim();
             if (isMainSuperAdmin(emailClean)) {
               if (currentStoredUser.role !== 'admin') {
@@ -762,7 +818,6 @@ export default function App() {
               }
             } else {
               const matchedAuth = cloudAuths.find((a) => a.email.toLowerCase().trim() === emailClean);
-              // Only update if matchedAuth is explicitly configured by admin with a role
               if (matchedAuth && matchedAuth.role && currentStoredUser.role !== matchedAuth.role) {
                 const updated: UserProfile = {
                   ...currentStoredUser,
@@ -859,25 +914,30 @@ export default function App() {
           setActiveSimulatedRole(fallbackRole);
         }
       } else {
-        // Preserve existing localStorage user session if present (e.g. Direct Gmail Login or iframe partitioned storage)
+        // Without a verified Firebase OAuth session, only unverified customer sessions ('usr_*') may stay active as strictly 'customer'.
         const existingLocalUser = getUserProfile();
-        if (existingLocalUser && existingLocalUser.email) {
-          const emailClean = existingLocalUser.email.toLowerCase().trim();
-          const effectiveRole: UserRole = isMainSuperAdmin(emailClean)
-            ? 'admin'
-            : existingLocalUser.role || 'customer';
-          const syncedUser = { ...existingLocalUser, role: effectiveRole };
-          setUserProfileState(syncedUser);
-          setActiveSimulatedRole(effectiveRole);
+        if (existingLocalUser && existingLocalUser.email && existingLocalUser.uid?.startsWith('usr_')) {
+          const customerOnlyUser: UserProfile = {
+            ...existingLocalUser,
+            role: 'customer',
+          };
+          if (existingLocalUser.role !== 'customer') {
+            saveUserProfile(customerOnlyUser);
+          }
+          setUserProfileState(customerOnlyUser);
+          setActiveSimulatedRole('customer');
         } else {
+          if (existingLocalUser) {
+            saveUserProfile(null);
+          }
           setUserProfileState(null);
           setActiveSimulatedRole('customer');
-          setActiveTab((prev) =>
-            prev === 'admin' || prev === 'shops' || prev === 'map' || prev === 'inventory'
-              ? 'order'
-              : prev
-          );
         }
+        setActiveTab((prev) =>
+          prev === 'admin' || prev === 'shops' || prev === 'map' || prev === 'inventory'
+            ? 'order'
+            : prev
+        );
       }
     });
 
@@ -985,10 +1045,18 @@ export default function App() {
             ...prod,
             stock: Math.max(0, +(Number(prod.stock || 0) - totalDeducted).toFixed(2)),
             updatedAt: nowIso,
+            updatedAtMs: nowMs,
             _isOfflinePending: isCurrentlyOffline,
           };
           saveProduct(updatedProd);
-          saveProductToCloud(updatedProd).catch(() => {});
+          applyProductStockDeltaInCloud(prodId, -totalDeducted)
+            .then((cloudProd) => {
+              if (!cloudProd) {
+                return saveProductToCloud(updatedProd);
+              }
+              setProducts((prev) => prev.map((p) => (p.id === prodId ? cloudProd : p)));
+            })
+            .catch(() => {});
           updatedProdsMap.set(prodId, updatedProd);
         }
       });
@@ -1001,15 +1069,24 @@ export default function App() {
         const shopToUpdate = getShops().find((s) => s.id === newOrder.shopId);
         if (shopToUpdate) {
           const addedDueNow = newOrder.deliveryStatus === 'DELIVERED' ? (newOrder.dueAmount || 0) : 0;
+          const visitDate = getLocalDateISO();
           const updatedShop: Shop = {
             ...shopToUpdate,
             previousDue: Math.max(0, (shopToUpdate.previousDue || 0) + addedDueNow),
-            lastVisitDate: getLocalDateISO(),
+            lastVisitDate: visitDate,
             updatedAt: nowIso,
+            updatedAtMs: nowMs,
             _isOfflinePending: isCurrentlyOffline,
           };
           saveShop(updatedShop);
-          saveShopToCloud(updatedShop).catch(() => {});
+          applyShopDueDeltaInCloud(newOrder.shopId, addedDueNow, { lastVisitDate: visitDate })
+            .then((cloudShop) => {
+              if (!cloudShop) {
+                return saveShopToCloud(updatedShop);
+              }
+              setShops((prev) => prev.map((s) => (s.id === cloudShop.id ? cloudShop : s)));
+            })
+            .catch(() => {});
           setShops((prev) => prev.map((s) => (s.id === updatedShop.id ? updatedShop : s)));
         }
       }
@@ -1069,6 +1146,9 @@ export default function App() {
     notes?: string
   ) => {
     try {
+      const nowIso = new Date().toISOString();
+      const nowMs = Date.now();
+      const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
       const localRecord = recordDuePayment(shopId, amount, method, notes);
 
       // Use freshly updated shop from storage (which already had previousDue reduced by amount)
@@ -1079,6 +1159,9 @@ export default function App() {
         collectedBy: userProfile?.displayName || (activeSimulatedRole === 'dsr' ? 'ডিএসআর হাবিব' : activeSimulatedRole === 'admin' ? 'এডমিন' : 'সেলস এজেন্ট'),
         collectedByUid: userProfile?.uid,
         collectorRole: activeSimulatedRole,
+        updatedAt: nowIso,
+        updatedAtMs: nowMs,
+        _isOfflinePending: isCurrentlyOffline,
       };
 
       // Ensure local memory cache & IndexedDB have the full record with shop name and collector
@@ -1090,15 +1173,21 @@ export default function App() {
       saveDueCollectionToCloud(collectionRecord).catch(() => {});
 
       if (targetShop) {
-        const nowIso = new Date().toISOString();
-        const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
         const updatedShop: Shop = {
           ...targetShop,
           updatedAt: nowIso,
+          updatedAtMs: nowMs,
           _isOfflinePending: isCurrentlyOffline,
         };
         saveShop(updatedShop);
-        saveShopToCloud(updatedShop).catch(() => {});
+        applyShopDueDeltaInCloud(shopId, -amount)
+          .then((cloudShop) => {
+            if (!cloudShop) {
+              return saveShopToCloud(updatedShop);
+            }
+            setShops((prev) => prev.map((s) => (s.id === shopId ? cloudShop : s)));
+          })
+          .catch(() => {});
         setShops((prev) => prev.map((s) => (s.id === shopId ? updatedShop : s)));
       }
 
@@ -1109,13 +1198,16 @@ export default function App() {
     }
   };
 
-  // Add Shop Handler (also auto-creates Route if custom/new routeArea)
+  // Add Shop Handler (also auto-creates Route deterministically if custom/new routeArea)
   const handleAddShop = (shop: Shop) => {
     const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
     const finalShop: Shop = {
       ...shop,
-      createdAt: shop.createdAt || new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      createdAt: shop.createdAt || nowIso,
+      updatedAt: nowIso,
+      updatedAtMs: nowMs,
       _isOfflinePending: isCurrentlyOffline,
     };
     setShops((prev) => [finalShop, ...prev.filter((s) => s.id !== finalShop.id)]);
@@ -1123,18 +1215,20 @@ export default function App() {
     saveShopToCloud(finalShop).catch(() => {});
     if (finalShop.routeArea && finalShop.routeArea.trim()) {
       const cleanArea = finalShop.routeArea.trim();
-      const exists = routes.some(
+      const exists = getRoutes().some(
         (r) =>
           r.banglaName.trim() === cleanArea ||
           r.name.trim().toLowerCase() === cleanArea.toLowerCase()
       );
       if (!exists) {
         const newRoute: Route = {
-          id: `route-${Date.now()}`,
+          id: makeDeterministicId('route', cleanArea),
           name: cleanArea,
           banglaName: cleanArea,
           description: `${cleanArea} এরিয়া ও বাজার জোন`,
-          createdAt: new Date().toISOString(),
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          updatedAtMs: nowMs,
           _isOfflinePending: isCurrentlyOffline,
         };
         addOrUpdateRouteLocal(newRoute);
@@ -1145,12 +1239,15 @@ export default function App() {
     showToast(`দোকান "${finalShop.name}" সফলভাবে যুক্ত হয়েছে!`, 'success');
   };
 
-  // Update Shop Handler (also auto-creates Route if custom/new routeArea)
+  // Update Shop Handler (also auto-creates Route deterministically if custom/new routeArea)
   const handleUpdateShop = (shop: Shop) => {
     const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
     const finalShop: Shop = {
       ...shop,
-      updatedAt: new Date().toISOString(),
+      updatedAt: nowIso,
+      updatedAtMs: nowMs,
       _isOfflinePending: isCurrentlyOffline,
     };
     setShops((prev) => {
@@ -1166,18 +1263,21 @@ export default function App() {
     saveShopToCloud(finalShop).catch(() => {});
     if (shop.routeArea && shop.routeArea.trim()) {
       const cleanArea = shop.routeArea.trim();
-      const exists = routes.some(
+      const exists = getRoutes().some(
         (r) =>
           r.banglaName.trim() === cleanArea ||
           r.name.trim().toLowerCase() === cleanArea.toLowerCase()
       );
       if (!exists) {
         const newRoute: Route = {
-          id: `route-${Date.now()}`,
+          id: makeDeterministicId('route', cleanArea),
           name: cleanArea,
           banglaName: cleanArea,
           description: `${cleanArea} এরিয়া ও বাজার জোন`,
-          createdAt: new Date().toISOString(),
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          updatedAtMs: nowMs,
+          _isOfflinePending: isCurrentlyOffline,
         };
         addOrUpdateRouteLocal(newRoute);
         saveRouteToCloud(newRoute).catch(() => {});
@@ -1241,9 +1341,12 @@ export default function App() {
   // Add Product Handler
   const handleAddProduct = (product: Product) => {
     const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
     const finalProduct: Product = {
       ...product,
-      updatedAt: new Date().toISOString(),
+      updatedAt: nowIso,
+      updatedAtMs: nowMs,
       _isOfflinePending: isCurrentlyOffline,
     };
     saveProduct(finalProduct);
@@ -1253,20 +1356,21 @@ export default function App() {
     });
     if (finalProduct.category && finalProduct.category.trim()) {
       const cleanCat = finalProduct.category.trim();
-      const catExists = categories.some(
+      const catExists = getCategories().some(
         (c) =>
           c.banglaName.trim() === cleanCat ||
           c.name.trim().toLowerCase() === cleanCat.toLowerCase()
       );
       if (!catExists) {
         const newCat: Category = {
-          id: `cat-${Date.now()}`,
+          id: makeDeterministicId('cat', cleanCat),
           name: cleanCat,
           banglaName: cleanCat,
           description: `${cleanCat} পণ্য সমূহ`,
           color: '#10b981',
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          updatedAtMs: nowMs,
           _isOfflinePending: isCurrentlyOffline,
         };
         addOrUpdateCategory(newCat);
@@ -1281,36 +1385,44 @@ export default function App() {
   const handleBatchAddProducts = (newProducts: Product[]) => {
     if (!newProducts || newProducts.length === 0) return;
     const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
     const existing = getProducts();
     const existingMap = new Map(existing.map((p) => [p.id, p]));
+    const knownCategories = [...getCategories()];
+
     newProducts.forEach((p) => {
       const finalP: Product = {
         ...p,
-        updatedAt: new Date().toISOString(),
+        updatedAt: nowIso,
+        updatedAtMs: nowMs,
         _isOfflinePending: isCurrentlyOffline,
       };
       existingMap.set(finalP.id, finalP);
       saveProductToCloud(finalP).catch((err) => {
         console.warn('Could not sync bulk product to cloud:', finalP.banglaName, err);
       });
-      // Auto register category if new
+      // Auto register category deterministically if new
       if (finalP.category && finalP.category.trim()) {
         const cleanCat = finalP.category.trim();
-        const catExists = categories.some(
+        const catExists = knownCategories.some(
           (c) =>
             c.banglaName.trim() === cleanCat ||
             c.name.trim().toLowerCase() === cleanCat.toLowerCase()
         );
         if (!catExists) {
           const newCat: Category = {
-            id: `cat-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+            id: makeDeterministicId('cat', cleanCat),
             name: cleanCat,
             banglaName: cleanCat,
             description: `${cleanCat} পণ্য সমূহ`,
             color: '#10b981',
-            createdAt: new Date().toISOString(),
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            updatedAtMs: nowMs,
             _isOfflinePending: isCurrentlyOffline,
           };
+          knownCategories.push(newCat);
           addOrUpdateCategory(newCat);
           saveCategoryToCloud(newCat).catch(() => {});
         }
@@ -1327,9 +1439,12 @@ export default function App() {
   // Update Product Handler
   const handleUpdateProduct = (product: Product) => {
     const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
     const finalProduct: Product = {
       ...product,
-      updatedAt: new Date().toISOString(),
+      updatedAt: nowIso,
+      updatedAtMs: nowMs,
       _isOfflinePending: isCurrentlyOffline,
     };
     saveProduct(finalProduct);
@@ -1373,8 +1488,9 @@ export default function App() {
           const nextOrd = {
             ...ord,
             items: newItems,
-            updatedAt: new Date().toISOString(),
-            updatedAtMs: Date.now(),
+            updatedAt: nowIso,
+            updatedAtMs: nowMs,
+            _isOfflinePending: isCurrentlyOffline,
           };
           changedOrders.push(nextOrd);
           return nextOrd;
@@ -1386,6 +1502,7 @@ export default function App() {
         saveOrders(updatedOrders);
         changedOrders.forEach((o) => {
           saveOrderToCloud(o).catch(() => {});
+          smartSaveOrder(o).catch(() => {});
         });
         return updatedOrders;
       }
@@ -1468,9 +1585,10 @@ export default function App() {
     const isShopDerived = route.id.startsWith('shop-route-');
     const oldShopRouteName = isShopDerived ? route.id.replace('shop-route-', '') : '';
     const oldRoute = routes.find((r) => r.id === route.id);
+    const labelForId = (route.banglaName || route.name || '').trim();
 
     const routeToSave: Route = isShopDerived
-      ? { ...route, id: `route-${Date.now()}` }
+      ? { ...route, id: makeDeterministicId('route', labelForId || String(Date.now())) }
       : route;
 
     const saved = addOrUpdateRouteLocal(routeToSave);
@@ -1626,28 +1744,44 @@ export default function App() {
   // Stock Adjustment Handler
   const handleAdjustStock = (productId: string, delta: number) => {
     adjustProductStock(productId, delta);
-    const prod = products.find((p) => p.id === productId);
+    const prod = getProducts().find((p) => p.id === productId) || products.find((p) => p.id === productId);
     if (prod) {
       const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+      const nowIso = new Date().toISOString();
+      const nowMs = Date.now();
       const updatedProd: Product = {
         ...prod,
-        stock: Math.max(0, prod.stock + delta),
-        updatedAt: new Date().toISOString(),
+        stock: Math.max(0, +(Number(prod.stock || 0) + delta).toFixed(2)),
+        updatedAt: nowIso,
+        updatedAtMs: nowMs,
         _isOfflinePending: isCurrentlyOffline,
       };
       saveProduct(updatedProd);
       setProducts((prev) => prev.map((p) => (p.id === productId ? updatedProd : p)));
-      saveProductToCloud(updatedProd).catch(() => {});
+      applyProductStockDeltaInCloud(productId, delta)
+        .then((cloudProd) => {
+          if (!cloudProd) {
+            return saveProductToCloud(updatedProd);
+          }
+          setProducts((prev) => prev.map((p) => (p.id === productId ? cloudProd : p)));
+        })
+        .catch(() => {});
     }
     showToast('স্টক সফলভাবে আপডেট করা হয়েছে', 'success');
   };
 
   // Daily Field Expense Handlers (Tool #3)
   const handleAddDailyExpense = (expenseInput: Omit<DailyExpenseRecord, 'id' | 'createdAt'>) => {
+    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
     const newExpense: DailyExpenseRecord = {
       ...expenseInput,
-      id: `exp-${Date.now()}`,
-      createdAt: new Date().toISOString(),
+      id: `exp-${nowMs}`,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      updatedAtMs: nowMs,
+      _isOfflinePending: isCurrentlyOffline,
       recordedBy: userProfile?.displayName || expenseInput.recordedBy || 'ডিএসআর / স্টাফ',
     };
     saveDailyExpense(newExpense);
@@ -1678,12 +1812,39 @@ export default function App() {
     });
   };
 
-  // Due Collection Record Delete Handler
+  // Due Collection Record Delete Handler (reverses collected amount back to shop due)
   const executeDeleteDueCollection = (id: string) => {
+    const target = getDueCollections().find((c) => c.id === id) || dueCollections.find((c) => c.id === id);
+    if (target && target.shopId && target.shopId !== 'shop-direct-customer' && Number(target.amount || 0) > 0) {
+      const refundAmount = Number(target.amount || 0);
+      const targetShop = getShops().find((s) => s.id === target.shopId) || shops.find((s) => s.id === target.shopId);
+      const nowIso = new Date().toISOString();
+      const nowMs = Date.now();
+      const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+      if (targetShop) {
+        const updatedShop: Shop = {
+          ...targetShop,
+          previousDue: Math.max(0, +(Number(targetShop.previousDue || 0) + refundAmount).toFixed(2)),
+          updatedAt: nowIso,
+          updatedAtMs: nowMs,
+          _isOfflinePending: isCurrentlyOffline,
+        };
+        saveShop(updatedShop);
+        setShops((prev) => prev.map((s) => (s.id === updatedShop.id ? updatedShop : s)));
+        applyShopDueDeltaInCloud(target.shopId, refundAmount)
+          .then((cloudShop) => {
+            if (!cloudShop) {
+              return saveShopToCloud(updatedShop);
+            }
+            setShops((prev) => prev.map((s) => (s.id === cloudShop.id ? cloudShop : s)));
+          })
+          .catch(() => {});
+      }
+    }
     deleteDueCollection(id);
     deleteDueCollectionFromCloud(id).catch(() => {});
     reloadData();
-    showToast('বকেয়া আদায়ের রেকর্ডটি মুছে ফেলা হয়েছে', 'info');
+    showToast('বকেয়া আদায়ের রেকর্ড মুছে দোকানের বকেয়া সমন্বয় করা হয়েছে', 'info');
   };
 
   const handleDeleteDueCollection = (id: string, skipConfirm = false) => {
@@ -1695,7 +1856,7 @@ export default function App() {
     requestDeletePermission({
       title: 'বকেয়া আদায় রেকর্ড ডিলিট পারমিশন',
       itemLabel: target ? `${target.shopName} - ৳${target.amount}` : `কালেকশন ID: ${id}`,
-      message: 'আপনি কি নিশ্চিতভাবে এই বকেয়া জমার রেকর্ডটি মুছে ফেলতে চান?',
+      message: 'আপনি কি নিশ্চিতভাবে এই বকেয়া জমার রেকর্ডটি মুছে ফেলতে চান? ডিলিট করলে আদায়কৃত টাকা দোকানের বকেয়ায় পুনরায় যোগ হবে।',
       confirmButtonText: 'হ্যাঁ, রেকর্ড ডিলিট করুন',
       onConfirm: () => executeDeleteDueCollection(id),
     });
@@ -1704,21 +1865,63 @@ export default function App() {
   const handleDeleteDueCollectionsBatch = (ids: string[]) => {
     if (!ids || ids.length === 0) return;
     const count = ids.length;
-    const targetCollections = dueCollections.filter((c) => ids.includes(c.id));
+    const allCols = getDueCollections();
+    const targetCollections = allCols.filter((c) => ids.includes(c.id));
     const totalAmount = targetCollections.reduce((sum, c) => sum + (c.amount || 0), 0);
 
     requestDeletePermission({
       title: `নির্বাচিত ${count}টি বকেয়া হিস্ট্রি বাল্ক ডিলিট পারমিশন`,
       itemLabel: `মোট ${count} টি রেকর্ড (সর্বমোট আদায়ের পরিমাণ: ৳${totalAmount.toLocaleString()})`,
       isBulk: true,
-      message: `আপনি কি নিশ্চিতভাবে নির্বাচিত ${count}টি বকেয়া আদায়ের রেকর্ড একসাথে ডিলিট করতে চান? ডিলিট করলে এগুলো ক্লাউড ও ডিভাইস থেকে স্থায়ীভাবে মুছে যাবে।`,
+      message: `আপনি কি নিশ্চিতভাবে নির্বাচিত ${count}টি বকেয়া আদায়ের রেকর্ড একসাথে ডিলিট করতে চান? ডিলিট করলে আদায়কৃত টাকা সংশ্লিষ্ট দোকানের বকেয়ায় সমন্বয় হয়ে রেকর্ডগুলো ক্লাউড ও ডিভাইস থেকে স্থায়ীভাবে মুছে যাবে।`,
       confirmButtonText: `হ্যাঁ, ${count}টি রেকর্ড বাল্ক ডিলিট করুন`,
       onConfirm: async () => {
+        const refundByShop = new Map<string, number>();
+        for (const col of targetCollections) {
+          if (col.shopId && col.shopId !== 'shop-direct-customer' && Number(col.amount || 0) > 0) {
+            refundByShop.set(col.shopId, (refundByShop.get(col.shopId) || 0) + Number(col.amount || 0));
+          }
+        }
+
+        if (refundByShop.size > 0) {
+          const latestShops = getShops();
+          const nowIso = new Date().toISOString();
+          const nowMs = Date.now();
+          const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+          const updatedShopsMap = new Map<string, Shop>();
+
+          refundByShop.forEach((refundAmt, shopId) => {
+            const targetShop = latestShops.find((s) => s.id === shopId);
+            if (!targetShop) return;
+            const updatedShop: Shop = {
+              ...targetShop,
+              previousDue: Math.max(0, +(Number(targetShop.previousDue || 0) + refundAmt).toFixed(2)),
+              updatedAt: nowIso,
+              updatedAtMs: nowMs,
+              _isOfflinePending: isCurrentlyOffline,
+            };
+            saveShop(updatedShop);
+            updatedShopsMap.set(shopId, updatedShop);
+            applyShopDueDeltaInCloud(shopId, refundAmt)
+              .then((cloudShop) => {
+                if (!cloudShop) {
+                  return saveShopToCloud(updatedShop);
+                }
+                setShops((prev) => prev.map((s) => (s.id === cloudShop.id ? cloudShop : s)));
+              })
+              .catch(() => {});
+          });
+
+          if (updatedShopsMap.size > 0) {
+            setShops((prev) => prev.map((s) => updatedShopsMap.get(s.id) || s));
+          }
+        }
+
         const remaining = deleteDueCollectionsBatchLocal(ids);
         setDueCollections(remaining);
         await deleteDueCollectionsBatchFromCloud(ids).catch(() => {});
         reloadData();
-        showToast(`${count} টি বকেয়া হিস্ট্রি রেকর্ড সফলভাবে বাল্ক ডিলিট করা হয়েছে!`, 'info');
+        showToast(`${count} টি বকেয়া হিস্ট্রি রেকর্ড ডিলিট ও দোকানের বকেয়া সমন্বয় সম্পন্ন!`, 'info');
       },
     });
   };
@@ -1742,30 +1945,41 @@ export default function App() {
 
     const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
     const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    const visitDate = getLocalDateISO();
 
     let updatedShopDue = ord.totalOutstandingAfterOrder || 0;
     if (ord.shopId && ord.shopId !== 'shop-direct-customer') {
-      const targetShop = shops.find((s) => s.id === ord.shopId);
+      const targetShop = getShops().find((s) => s.id === ord.shopId) || shops.find((s) => s.id === ord.shopId);
       if (targetShop) {
-        updatedShopDue = Math.max(0, (targetShop.previousDue || 0) + dueDelta);
+        updatedShopDue = Math.max(0, +(Number(targetShop.previousDue || 0) + dueDelta).toFixed(2));
         const updatedShop: Shop = {
           ...targetShop,
           previousDue: updatedShopDue,
-          lastVisitDate: getLocalDateISO(),
+          lastVisitDate: visitDate,
           updatedAt: nowIso,
+          updatedAtMs: nowMs,
           _isOfflinePending: isCurrentlyOffline,
         };
         saveShop(updatedShop);
-        saveShopToCloud(updatedShop).catch(() => {});
+        applyShopDueDeltaInCloud(ord.shopId, dueDelta, { lastVisitDate: visitDate })
+          .then((cloudShop) => {
+            if (!cloudShop) {
+              return saveShopToCloud(updatedShop);
+            }
+            setShops((prev) => prev.map((s) => (s.id === cloudShop.id ? cloudShop : s)));
+          })
+          .catch(() => {});
         setShops((prev) => prev.map((s) => (s.id === updatedShop.id ? updatedShop : s)));
       }
     }
 
-    // Restore stock for returned items that are not damaged (accumulated cleanly per product)
-    if (returnedItems && returnedItems.length > 0) {
-      const restoreMap = new Map<string, number>();
-      const latestProducts = getProducts();
-      for (const ret of returnedItems) {
+    // Reconcile returned non-damaged stock by net diff (prevents double-restoration on re-settlement!)
+    const latestProducts = getProducts();
+    const buildRestoreMap = (list?: ReturnedOrderItem[]) => {
+      const m = new Map<string, number>();
+      if (!list || list.length === 0) return m;
+      for (const ret of list) {
         if (ret.quantity > 0 && ret.actionNote !== 'ড্যামেজ / নষ্ট') {
           const prod = latestProducts.find(
             (p) =>
@@ -1776,30 +1990,50 @@ export default function App() {
           if (prod) {
             const restoreQty = calcStockDeductionInBaseUnit(prod, ret.quantity, ret.unit);
             if (restoreQty > 0) {
-              restoreMap.set(prod.id, (restoreMap.get(prod.id) || 0) + restoreQty);
+              m.set(prod.id, (m.get(prod.id) || 0) + restoreQty);
             }
           }
         }
       }
-      if (restoreMap.size > 0) {
-        const updatedProdsMap = new Map<string, Product>();
-        restoreMap.forEach((totalRestore, prodId) => {
-          const prod = latestProducts.find((p) => p.id === prodId);
-          if (!prod) return;
-          adjustProductStock(prod.id, totalRestore);
-          const updatedProd: Product = {
-            ...prod,
-            stock: +(Number(prod.stock || 0) + totalRestore).toFixed(2),
-            updatedAt: nowIso,
-            _isOfflinePending: isCurrentlyOffline,
-          };
-          saveProduct(updatedProd);
-          saveProductToCloud(updatedProd).catch(() => {});
-          updatedProdsMap.set(prodId, updatedProd);
-        });
+      return m;
+    };
+
+    const prevRestoreMap = ord.deliveryStatus === 'DELIVERED' ? buildRestoreMap(ord.returnedItems) : new Map<string, number>();
+    const effectiveReturnedItems = returnedItems !== undefined ? returnedItems : ord.returnedItems;
+    const newRestoreMap = buildRestoreMap(effectiveReturnedItems);
+    const allProdIds = new Set<string>([...prevRestoreMap.keys(), ...newRestoreMap.keys()]);
+
+    if (allProdIds.size > 0) {
+      const updatedProdsMap = new Map<string, Product>();
+      allProdIds.forEach((prodId) => {
+        const netDelta = +(Number(newRestoreMap.get(prodId) || 0) - Number(prevRestoreMap.get(prodId) || 0)).toFixed(2);
+        if (Math.abs(netDelta) < 0.0001) return;
+        const prod = latestProducts.find((p) => p.id === prodId);
+        if (!prod) return;
+        adjustProductStock(prod.id, netDelta);
+        const updatedProd: Product = {
+          ...prod,
+          stock: Math.max(0, +(Number(prod.stock || 0) + netDelta).toFixed(2)),
+          updatedAt: nowIso,
+          updatedAtMs: nowMs,
+          _isOfflinePending: isCurrentlyOffline,
+        };
+        saveProduct(updatedProd);
+        applyProductStockDeltaInCloud(prod.id, netDelta)
+          .then((cloudProd) => {
+            if (!cloudProd) {
+              return saveProductToCloud(updatedProd);
+            }
+            setProducts((prev) => prev.map((p) => (p.id === prod.id ? cloudProd : p)));
+          })
+          .catch(() => {});
+        updatedProdsMap.set(prodId, updatedProd);
+      });
+      if (updatedProdsMap.size > 0) {
         setProducts((prev) => prev.map((p) => updatedProdsMap.get(p.id) || p));
       }
     }
+
     const updatedOrder: Order = {
       ...ord,
       deliveryStatus: 'DELIVERED',
@@ -1808,12 +2042,12 @@ export default function App() {
       paymentMethod,
       returnAmount: returnAmount !== undefined ? returnAmount : ord.returnAmount,
       returnReason: returnReason !== undefined ? returnReason : ord.returnReason,
-      returnedItems: returnedItems !== undefined ? returnedItems : ord.returnedItems,
+      returnedItems: effectiveReturnedItems,
       totalOutstandingAfterOrder: updatedShopDue,
       notes: notes !== undefined ? notes : ord.notes,
       syncedWithSheets: false,
       updatedAt: nowIso,
-      updatedAtMs: Date.now(),
+      updatedAtMs: nowMs,
       _isOfflinePending: isCurrentlyOffline,
     };
 
@@ -1845,31 +2079,92 @@ export default function App() {
 
     const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
     const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
 
-    // If reverting from DELIVERED to PENDING/CANCELLED, remove any due that was added to shop
+    // If reverting from DELIVERED to PENDING/CANCELLED, remove added shop due AND reverse restored return stock
     if (ord.deliveryStatus === 'DELIVERED' && status !== 'DELIVERED') {
       const prevDueFromOrder = ord.dueAmount || 0;
       if (prevDueFromOrder > 0 && ord.shopId && ord.shopId !== 'shop-direct-customer') {
-        const targetShop = shops.find((s) => s.id === ord.shopId);
+        const targetShop = getShops().find((s) => s.id === ord.shopId) || shops.find((s) => s.id === ord.shopId);
         if (targetShop) {
           const updatedShop: Shop = {
             ...targetShop,
-            previousDue: Math.max(0, (targetShop.previousDue || 0) - prevDueFromOrder),
+            previousDue: Math.max(0, +(Number(targetShop.previousDue || 0) - prevDueFromOrder).toFixed(2)),
             updatedAt: nowIso,
+            updatedAtMs: nowMs,
             _isOfflinePending: isCurrentlyOffline,
           };
           saveShop(updatedShop);
-          saveShopToCloud(updatedShop).catch(() => {});
+          setShops((prev) => prev.map((s) => (s.id === updatedShop.id ? updatedShop : s)));
+          applyShopDueDeltaInCloud(ord.shopId, -prevDueFromOrder)
+            .then((cloudShop) => {
+              if (!cloudShop) {
+                return saveShopToCloud(updatedShop);
+              }
+              setShops((prev) => prev.map((s) => (s.id === cloudShop.id ? cloudShop : s)));
+            })
+            .catch(() => {});
         }
       }
+
+      if (ord.returnedItems && ord.returnedItems.length > 0) {
+        const latestProducts = getProducts();
+        const revertMap = new Map<string, number>();
+        for (const ret of ord.returnedItems) {
+          if (ret.quantity > 0 && ret.actionNote !== 'ড্যামেজ / নষ্ট') {
+            const prod = latestProducts.find(
+              (p) =>
+                p.id === ret.productId ||
+                p.banglaName === ret.productName ||
+                p.name === ret.productName
+            );
+            if (prod) {
+              const qty = calcStockDeductionInBaseUnit(prod, ret.quantity, ret.unit);
+              if (qty > 0) {
+                revertMap.set(prod.id, (revertMap.get(prod.id) || 0) + qty);
+              }
+            }
+          }
+        }
+        if (revertMap.size > 0) {
+          const updatedProdsMap = new Map<string, Product>();
+          revertMap.forEach((revertQty, prodId) => {
+            const prod = latestProducts.find((p) => p.id === prodId);
+            if (!prod) return;
+            adjustProductStock(prodId, -revertQty);
+            const updatedProd: Product = {
+              ...prod,
+              stock: Math.max(0, +(Number(prod.stock || 0) - revertQty).toFixed(2)),
+              updatedAt: nowIso,
+              updatedAtMs: nowMs,
+              _isOfflinePending: isCurrentlyOffline,
+            };
+            saveProduct(updatedProd);
+            applyProductStockDeltaInCloud(prodId, -revertQty)
+              .then((cloudProd) => {
+                if (!cloudProd) {
+                  return saveProductToCloud(updatedProd);
+                }
+                setProducts((prev) => prev.map((p) => (p.id === prodId ? cloudProd : p)));
+              })
+              .catch(() => {});
+            updatedProdsMap.set(prodId, updatedProd);
+          });
+          setProducts((prev) => prev.map((p) => updatedProdsMap.get(p.id) || p));
+        }
+      }
+
       const resetOrder: Order = {
         ...ord,
         deliveryStatus: status,
         paidAmount: 0,
         dueAmount: 0,
+        returnAmount: 0,
+        returnReason: '',
+        returnedItems: [],
         syncedWithSheets: false,
         updatedAt: nowIso,
-        updatedAtMs: Date.now(),
+        updatedAtMs: nowMs,
         _isOfflinePending: isCurrentlyOffline,
       };
       saveOrder(resetOrder);
@@ -1881,7 +2176,7 @@ export default function App() {
         ...ord,
         deliveryStatus: status,
         updatedAt: nowIso,
-        updatedAtMs: Date.now(),
+        updatedAtMs: nowMs,
         _isOfflinePending: isCurrentlyOffline,
       };
       saveOrder(nextOrder);
@@ -1968,10 +2263,18 @@ export default function App() {
           ...prod,
           stock: nextStock,
           updatedAt: nowIso,
+          updatedAtMs: nowMs,
           _isOfflinePending: isCurrentlyOffline,
         };
         saveProduct(updatedProd);
-        saveProductToCloud(updatedProd).catch(() => {});
+        applyProductStockDeltaInCloud(prod.id, netDelta)
+          .then((cloudProd) => {
+            if (!cloudProd) {
+              return saveProductToCloud(updatedProd);
+            }
+            setProducts((prev) => prev.map((p) => (p.id === prod.id ? cloudProd : p)));
+          })
+          .catch(() => {});
         updatedProductsMap.set(prodId, updatedProd);
       });
 
@@ -2015,10 +2318,18 @@ export default function App() {
           ...targetShop,
           previousDue: nextDue,
           updatedAt: nowIso,
+          updatedAtMs: nowMs,
           _isOfflinePending: isCurrentlyOffline,
         };
         saveShop(updatedShop);
-        saveShopToCloud(updatedShop).catch(() => {});
+        applyShopDueDeltaInCloud(shopId, dueDelta)
+          .then((cloudShop) => {
+            if (!cloudShop) {
+              return saveShopToCloud(updatedShop);
+            }
+            setShops((prev) => prev.map((s) => (s.id === cloudShop.id ? cloudShop : s)));
+          })
+          .catch(() => {});
         updatedShopsMap.set(shopId, updatedShop);
         if (shopId === updatedOrder.shopId) {
           finalOutstanding = nextDue;
@@ -2058,7 +2369,7 @@ export default function App() {
 
   // Delete Order Handler (Admin, with Permission Prompt)
   const executeDeleteOrder = (orderId: string) => {
-    const target = orders.find((o) => o.id === orderId);
+    const target = getOrders().find((o) => o.id === orderId) || orders.find((o) => o.id === orderId);
     if (
       target &&
       target.deliveryStatus === 'DELIVERED' &&
@@ -2066,17 +2377,28 @@ export default function App() {
       target.shopId &&
       target.shopId !== 'shop-direct-customer'
     ) {
-      const targetShop = shops.find((s) => s.id === target.shopId);
+      const targetShop = getShops().find((s) => s.id === target.shopId) || shops.find((s) => s.id === target.shopId);
       if (targetShop) {
         const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+        const dueReversal = -(target.dueAmount || 0);
+        const nowIso = new Date().toISOString();
+        const nowMs = Date.now();
         const updatedShop: Shop = {
           ...targetShop,
-          previousDue: Math.max(0, (targetShop.previousDue || 0) - (target.dueAmount || 0)),
-          updatedAt: new Date().toISOString(),
+          previousDue: Math.max(0, +(Number(targetShop.previousDue || 0) + dueReversal).toFixed(2)),
+          updatedAt: nowIso,
+          updatedAtMs: nowMs,
           _isOfflinePending: isCurrentlyOffline,
         };
         saveShop(updatedShop);
-        saveShopToCloud(updatedShop).catch(() => {});
+        applyShopDueDeltaInCloud(target.shopId, dueReversal)
+          .then((cloudShop) => {
+            if (!cloudShop) {
+              return saveShopToCloud(updatedShop);
+            }
+            setShops((prev) => prev.map((s) => (s.id === cloudShop.id ? cloudShop : s)));
+          })
+          .catch(() => {});
         setShops((prev) => prev.map((s) => (s.id === updatedShop.id ? updatedShop : s)));
       }
     }
@@ -2530,80 +2852,109 @@ export default function App() {
   const handleForceCloudRecovery = async () => {
     try {
       showToast('ফায়ারবেজ Write-Channel ও সার্ভার মিরর থেকে সকল ডাটা রিকভারি হচ্ছে...', 'info');
-      const [recoverRes, catProds, catShops, catOrders, catCats, catRoutes] = await Promise.all([
+      const [recoverRes, tombDoc, catProds, catShops, catOrders, catCats, catRoutes, catDues, catExps] = await Promise.all([
         fetch('/api/diagnostics/recover', { method: 'POST' })
           .then((r) => (r.ok && (r.headers.get('content-type') || '').includes('application/json') ? r.json() : null))
           .catch(() => null),
+        readFirestoreDocDirect('settings/cloud_catalog_tombstones'),
         readFirestoreCatalogDirect<Product>('products'),
         readFirestoreCatalogDirect<Shop>('shops'),
         readFirestoreCatalogDirect<Order>('orders'),
         readFirestoreCatalogDirect<Category>('categories'),
         readFirestoreCatalogDirect<Route>('routes'),
+        readFirestoreCatalogDirect<DueCollectionRecord>('dueCollections'),
+        readFirestoreCatalogDirect<DailyExpenseRecord>('dailyExpenses'),
       ]);
 
       const mirror = recoverRes?.mirror || (await fetchServerDatabaseMirror());
+      if (mirror?.tombstones && typeof mirror.tombstones === 'object') {
+        absorbMirrorTombstones(mirror.tombstones);
+      }
+      if (tombDoc?.tombstonesJson && typeof tombDoc.tombstonesJson === 'string') {
+        try {
+          const parsedTomb = JSON.parse(tombDoc.tombstonesJson);
+          if (parsedTomb && typeof parsedTomb === 'object') {
+            absorbMirrorTombstones(parsedTomb);
+          }
+        } catch {}
+      }
+
+      const getTimeMs = (it: any): number => {
+        if (!it) return 0;
+        if (typeof it.updatedAtMs === 'number' && !isNaN(it.updatedAtMs) && it.updatedAtMs > 0) return it.updatedAtMs;
+        if (it.updatedAt) {
+          const parsed = new Date(it.updatedAt).getTime();
+          if (!isNaN(parsed) && parsed > 0) return parsed;
+        }
+        return 0;
+      };
+      const cleanImg = (u: any): string => (typeof u === 'string' && !u.startsWith('blob:') ? u : '');
+
       const mergeList = <T extends Record<string, any>>(a: T[], b: T[], c: T[], del: Set<string>, idKey = 'id'): T[] => {
         const map = new Map<string, T>();
         for (const list of [a, b, c]) {
           for (const item of list || []) {
             const k = item?.[idKey] ? String(item[idKey]) : '';
-            if (k && !del.has(k)) {
-              const prev = map.get(k);
-              map.set(
-                k,
-                prev
-                  ? {
-                      ...prev,
-                      ...item,
-                      ...(k && 'imageUrl' in item
-                        ? {
-                            imageUrl:
-                              (item.imageUrl && item.imageUrl.startsWith('data:') ? item.imageUrl : null) ||
-                              (prev.imageUrl && prev.imageUrl.startsWith('data:') ? prev.imageUrl : null) ||
-                              (item.imageUrl && item.imageUrl.startsWith('http') ? item.imageUrl : null) ||
-                              (prev.imageUrl && prev.imageUrl.startsWith('http') ? prev.imageUrl : null) ||
-                              item.imageUrl ||
-                              prev.imageUrl ||
-                              '',
-                          }
-                        : {}),
-                    }
-                  : item
-              );
+            if (!k || del.has(k) || isEntityPendingDelete(k)) continue;
+            const prev = map.get(k);
+            if (!prev) {
+              map.set(k, item);
+              continue;
             }
+            const prevPending = Boolean((prev as any)._isOfflinePending);
+            const itemPending = Boolean((item as any)._isOfflinePending);
+            const prevTime = getTimeMs(prev);
+            const itemTime = getTimeMs(item);
+            const itemWins =
+              itemPending ||
+              (!prevPending && (itemTime > prevTime || (itemTime === prevTime && prevTime === 0)));
+            const base = itemWins ? prev : item;
+            const winner = itemWins ? item : prev;
+            const prevImg = cleanImg(prev.imageUrl);
+            const itemImg = cleanImg(item.imageUrl);
+            const winnerImg = itemWins ? itemImg : prevImg;
+            const loserImg = itemWins ? prevImg : itemImg;
+            const finalImg = winnerImg || (loserImg.startsWith('data:') ? loserImg : '');
+
+            map.set(k, {
+              ...base,
+              ...winner,
+              ...('imageUrl' in prev || 'imageUrl' in item ? { imageUrl: finalImg } : {}),
+              _isOfflinePending: prevPending || itemPending,
+            });
           }
         }
         return Array.from(map.values());
       };
 
-      const mergedProds = mergeList(getProducts(), mirror?.products || [], catProds, getDeletedProductIds());
-      const mergedShops = mergeList(getShops(), mirror?.shops || [], catShops, getDeletedShopIds());
-      const mergedOrders = mergeList(getOrders(), mirror?.orders || [], catOrders, getDeletedOrderIds()).sort(
+      const mergedProds = mergeList(getProducts(), mirror?.products || [], catProds, getCombinedDeletedIds('products'));
+      const mergedShops = mergeList(getShops(), mirror?.shops || [], catShops, getCombinedDeletedIds('shops'));
+      const mergedOrders = mergeList(getOrders(), mirror?.orders || [], catOrders, getCombinedDeletedIds('orders')).sort(
         (a, b) => new Date(b.orderDate).getTime() - new Date(a.orderDate).getTime()
       );
-      const mergedCats = mergeList(getCategories(), mirror?.categories || [], catCats, getDeletedCategoryIds());
-      const mergedRoutes = mergeList(getRoutes(), mirror?.routes || [], catRoutes, getDeletedRouteIds());
+      const mergedCats = mergeList(getCategories(), mirror?.categories || [], catCats, getCombinedDeletedIds('categories'));
+      const mergedRoutes = mergeList(getRoutes(), mirror?.routes || [], catRoutes, getCombinedDeletedIds('routes'));
+      const mergedDues = mergeList(getDueCollections(), mirror?.dueCollections || [], catDues, getCombinedDeletedIds('dueCollections')).sort(
+        (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
+      );
+      const mergedExps = mergeList(getDailyExpenses(), mirror?.dailyExpenses || [], catExps, getCombinedDeletedIds('dailyExpenses')).sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
 
-      if (mergedProds.length > 0) {
-        saveProducts(mergedProds);
-        setProducts(mergedProds);
-      }
-      if (mergedShops.length > 0) {
-        saveShops(mergedShops);
-        setShops(mergedShops);
-      }
-      if (mergedOrders.length > 0) {
-        saveOrders(mergedOrders);
-        setOrders(mergedOrders);
-      }
-      if (mergedCats.length > 0) {
-        saveCategories(mergedCats);
-        setCategories(mergedCats);
-      }
-      if (mergedRoutes.length > 0) {
-        saveRoutes(mergedRoutes);
-        setRoutes(mergedRoutes);
-      }
+      saveProducts(mergedProds);
+      setProducts(mergedProds);
+      saveShops(mergedShops);
+      setShops(mergedShops);
+      saveOrders(mergedOrders);
+      setOrders(mergedOrders);
+      saveCategories(mergedCats);
+      setCategories(mergedCats);
+      saveRoutes(mergedRoutes);
+      setRoutes(mergedRoutes);
+      saveDueCollections(mergedDues);
+      setDueCollections(mergedDues);
+      saveDailyExpenses(mergedExps);
+      setDailyExpenses(mergedExps);
 
       await pushBulkDataToServerMirror({
         products: mergedProds,
@@ -2611,6 +2962,8 @@ export default function App() {
         orders: mergedOrders,
         categories: mergedCats,
         routes: mergedRoutes,
+        dueCollections: mergedDues,
+        dailyExpenses: mergedExps,
       });
 
       reloadData();
@@ -2652,6 +3005,8 @@ export default function App() {
           orders: Array.isArray(backupData.orders) ? backupData.orders : undefined,
           categories: Array.isArray(backupData.categories) ? backupData.categories : undefined,
           routes: Array.isArray(backupData.routes) ? backupData.routes : undefined,
+          dueCollections: Array.isArray(backupData.dueCollections) ? backupData.dueCollections : undefined,
+          dailyExpenses: Array.isArray(backupData.dailyExpenses) ? backupData.dailyExpenses : undefined,
         },
         mode
       );
@@ -3084,11 +3439,19 @@ export default function App() {
                 }}
                 onRecordDuePayment={handleRecordDuePayment}
                 onUpdateShopCoordinates={(shopId, lat, lng) => {
-                  const targetShop = shops.find((s) => s.id === shopId);
+                  const targetShop = getShops().find((s) => s.id === shopId) || shops.find((s) => s.id === shopId);
                   if (targetShop) {
-                    const updatedShop = { ...targetShop, lat, lng };
+                    const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+                    const updatedShop: Shop = {
+                      ...targetShop,
+                      lat,
+                      lng,
+                      updatedAt: new Date().toISOString(),
+                      updatedAtMs: Date.now(),
+                      _isOfflinePending: isCurrentlyOffline,
+                    };
                     saveShop(updatedShop);
-                    saveShopToCloud(updatedShop);
+                    saveShopToCloud(updatedShop).catch(() => {});
                     setShops((prev) => prev.map((s) => (s.id === shopId ? updatedShop : s)));
                     showToast(`'${targetShop.name}' এর বর্তমান জিপিএস লোকেশন আপডেট করা হয়েছে`, 'success');
                   }

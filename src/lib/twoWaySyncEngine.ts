@@ -32,6 +32,8 @@ import {
   writeBatch
 } from 'firebase/firestore';
 import { db as firestoreDb } from './firebase';
+import { getDeletedOrderIds, addDeletedOrderId, unblockDeletedEntityId } from './storage';
+import { isEntityPendingDelete } from './offlineSyncQueue';
 import { Order, Shop, Product, Category, Route, DueCollectionRecord, DailyExpenseRecord } from '../types';
 
 // ----------------------------------------------------------------------------
@@ -147,11 +149,14 @@ export async function getLocalOrders(): Promise<Order[]> {
   try {
     const idb = await initLocalDB();
     const all = await idb.getAll(STORE_ORDERS);
-    return (all || []).sort((a, b) => {
-      const timeB = new Date(b.orderDate || b.updatedAt || 0).getTime();
-      const timeA = new Date(a.orderDate || a.updatedAt || 0).getTime();
-      return timeB - timeA;
-    });
+    const deletedIds = getDeletedOrderIds();
+    return (all || [])
+      .filter((o) => o && o.id && !deletedIds.has(o.id) && !isEntityPendingDelete(o.id))
+      .sort((a, b) => {
+        const timeB = new Date(b.orderDate || b.updatedAt || 0).getTime();
+        const timeA = new Date(a.orderDate || a.updatedAt || 0).getTime();
+        return timeB - timeA;
+      });
   } catch (err) {
     console.warn('getLocalOrders error:', err);
     return [];
@@ -225,6 +230,7 @@ export async function smartSaveOrder(
   } as Order;
 
   // Step 1: Save to local IndexedDB first for instant UI responsiveness
+  unblockDeletedEntityId('orders', finalOrder.id);
   await idb.put(STORE_ORDERS, finalOrder);
   if (renderUI) {
     const updatedList = await getLocalOrders();
@@ -288,12 +294,7 @@ export async function smartDeleteOrder(
   const nowMs = Date.now();
 
   // Step 1: Hard Delete from local IndexedDB immediately & record deleted tombstone
-  try {
-    const rawDel = localStorage.getItem('dsr_deleted_orders_v1');
-    const delSet = new Set<string>(rawDel ? JSON.parse(rawDel) : ['ord-101', 'ord-102']);
-    delSet.add(orderId);
-    localStorage.setItem('dsr_deleted_orders_v1', JSON.stringify(Array.from(delSet)));
-  } catch {}
+  addDeletedOrderId(orderId);
   await idb.delete(STORE_ORDERS, orderId);
   if (renderUI) {
     const updatedList = await getLocalOrders();
@@ -419,28 +420,17 @@ export async function backgroundSyncEngine(renderUI?: (orders: Order[]) => void)
       const tombstoneSnap = await getDocs(tombstoneQuery);
 
       if (!tombstoneSnap.empty) {
-        let localDelSet = new Set<string>(['ord-101', 'ord-102']);
-        try {
-          const rawDel = localStorage.getItem('dsr_deleted_orders_v1');
-          if (rawDel) {
-            const parsed = JSON.parse(rawDel);
-            if (Array.isArray(parsed)) localDelSet = new Set(parsed);
-          }
-        } catch {}
-
         const orderTx = idb.transaction(STORE_ORDERS, 'readwrite');
         for (const docSnap of tombstoneSnap.docs) {
           const tombData = docSnap.data();
           const targetId = tombData.id || docSnap.id;
-          if (targetId) {
-            localDelSet.add(targetId);
+          const tombCol = tombData.collection || 'orders';
+          if (targetId && tombCol === 'orders') {
+            addDeletedOrderId(targetId);
             await orderTx.store.delete(targetId);
           }
         }
         await orderTx.done;
-        try {
-          localStorage.setItem('dsr_deleted_orders_v1', JSON.stringify(Array.from(localDelSet)));
-        } catch {}
         console.log(`[Tombstone Purge] Permanently purged ${tombstoneSnap.size} deleted records from local IndexedDB.`);
       }
     } catch (tombErr) {
@@ -459,27 +449,28 @@ export async function backgroundSyncEngine(renderUI?: (orders: Order[]) => void)
       const deltaSnap = await getDocs(deltaQuery);
 
       if (!deltaSnap.empty) {
-        let localDeletedOrderIds = new Set<string>();
-        try {
-          const rawDel = localStorage.getItem('dsr_deleted_orders_v1');
-          if (rawDel) {
-            const parsedDel = JSON.parse(rawDel);
-            if (Array.isArray(parsedDel)) localDeletedOrderIds = new Set(parsedDel);
-          }
-        } catch {}
-
+        const localDeletedOrderIds = getDeletedOrderIds();
         const orderTx = idb.transaction(STORE_ORDERS, 'readwrite');
 
         for (const docSnap of deltaSnap.docs) {
           const remoteOrder = docSnap.data() as Order;
-          if (!remoteOrder?.id || localDeletedOrderIds.has(remoteOrder.id)) continue;
+          if (!remoteOrder?.id || localDeletedOrderIds.has(remoteOrder.id) || isEntityPendingDelete(remoteOrder.id)) {
+            continue;
+          }
           const localOrder = await orderTx.store.get(remoteOrder.id);
 
-          // Conflict resolution: Last-Write-Wins (LWW)
-          const remoteTime = Number((remoteOrder as any).updatedAtMs || 0);
-          const localTime = Number((localOrder as any)?.updatedAtMs || 0);
+          // Conflict resolution: Last-Write-Wins (LWW), preserving local unsynced edits
+          const isLocalPending = Boolean((localOrder as any)?._isOfflinePending);
+          const remoteTime = Number(
+            (remoteOrder as any).updatedAtMs ||
+              (remoteOrder.updatedAt ? new Date(remoteOrder.updatedAt).getTime() : 0)
+          );
+          const localTime = Number(
+            (localOrder as any)?.updatedAtMs ||
+              (localOrder?.updatedAt ? new Date(localOrder.updatedAt).getTime() : 0)
+          );
 
-          if (!localOrder || remoteTime >= localTime) {
+          if (!localOrder || (!isLocalPending && remoteTime > localTime)) {
             await orderTx.store.put(remoteOrder);
           }
         }

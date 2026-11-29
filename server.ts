@@ -175,15 +175,15 @@ async function readFirestoreDocViaPatch(docPath: string): Promise<Record<string,
   return null;
 }
 
-// Saves a JSON catalog array into a single Firestore settings document via PATCH so it can always be recovered in 1 operation
-async function writeFirestoreCatalogViaPatch(catalogKey: string, items: any[]): Promise<void> {
+// Saves a JSON catalog array/object into a single Firestore settings document via PATCH so it can always be recovered in 1 operation
+async function writeFirestoreCatalogViaPatch(catalogKey: string, items: any): Promise<void> {
   if (!fbConfig.projectId || !fbConfig.firestoreDatabaseId || !fbConfig.apiKey) return;
   if (isServerFirestoreWriteQuotaExhausted()) return;
   const baseUrl = `https://firestore.googleapis.com/v1/projects/${fbConfig.projectId}/databases/${fbConfig.firestoreDatabaseId}/documents`;
   try {
     let serialized = JSON.stringify(items);
     // Protect against Firestore 1MB (1,048,576 bytes) single-document limit
-    if (serialized.length > 550000) {
+    if (serialized.length > 550000 && Array.isArray(items)) {
       if (catalogKey === 'products') {
         const compacted = items.map((item) => {
           if (item && typeof item.imageUrl === 'string' && item.imageUrl.startsWith('data:')) {
@@ -255,6 +255,7 @@ interface ServerDatabaseMirror {
   dailyExpenses: any[];
   staffTargets: any[];
   businessInfo: any | null;
+  tombstones?: Record<string, Record<string, number>>;
   updatedAt: string;
 }
 
@@ -269,6 +270,7 @@ let serverDbMirror: ServerDatabaseMirror = {
   dailyExpenses: [],
   staffTargets: [],
   businessInfo: null,
+  tombstones: {},
   updatedAt: new Date().toISOString(),
 };
 
@@ -349,6 +351,7 @@ async function bootstrapServerMirrorFromFirestore() {
       authCatalog,
       dueCatalog,
       expCatalog,
+      tombCatalog,
     ] = await Promise.all([
       readFirestoreDocViaPatch('settings/businessInfo'),
       readFirestoreDocViaPatch('authorizedEmails/foridahmed6682_gmail_com'),
@@ -360,74 +363,144 @@ async function bootstrapServerMirrorFromFirestore() {
       readFirestoreDocViaPatch('settings/cloud_catalog_authorizedEmails'),
       readFirestoreDocViaPatch('settings/cloud_catalog_dueCollections'),
       readFirestoreDocViaPatch('settings/cloud_catalog_dailyExpenses'),
+      readFirestoreDocViaPatch('settings/cloud_catalog_tombstones'),
     ]);
+
+    if (!serverDbMirror.tombstones || typeof serverDbMirror.tombstones !== 'object') {
+      serverDbMirror.tombstones = {};
+    }
+
+    if (tombCatalog && typeof tombCatalog.itemsJson === 'string') {
+      try {
+        const parsedTombs = JSON.parse(tombCatalog.itemsJson);
+        if (parsedTombs && typeof parsedTombs === 'object' && !Array.isArray(parsedTombs)) {
+          for (const [col, entries] of Object.entries(parsedTombs)) {
+            if (entries && typeof entries === 'object') {
+              if (!serverDbMirror.tombstones[col]) serverDbMirror.tombstones[col] = {};
+              for (const [id, ts] of Object.entries(entries as Record<string, any>)) {
+                const numTs = Number(ts || 0);
+                if (numTs > (serverDbMirror.tombstones[col][id] || 0)) {
+                  serverDbMirror.tombstones[col][id] = numTs;
+                }
+              }
+            }
+          }
+          changed = true;
+        }
+      } catch {
+        // ignore invalid tombstone JSON
+      }
+    }
 
     if (bizDoc && Object.keys(bizDoc).length > 0) {
       serverDbMirror.businessInfo = { ...(serverDbMirror.businessInfo || {}), ...bizDoc };
       changed = true;
     }
+
+    const parseCatalogNullable = (docObj: Record<string, any> | null): any[] | null => {
+      if (!docObj || typeof docObj.itemsJson !== 'string') return null;
+      try {
+        const arr = JSON.parse(docObj.itemsJson);
+        return Array.isArray(arr) ? arr : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const filterTombstoned = (arr: any[], col: string, idField = 'id'): any[] => {
+      const colTombs = serverDbMirror.tombstones?.[col];
+      if (!colTombs) return arr;
+      return arr.filter((item) => {
+        const key = item?.[idField] ? String(item[idField]) : '';
+        if (!key) return false;
+        const delMs = Number(colTombs[key] || 0);
+        if (!delMs) return true;
+        const itemMs = getItemTimestampMs(item);
+        return itemMs > delMs;
+      });
+    };
+
+    const cloudCats = parseCatalogNullable(catCatalog);
+    if (cloudCats !== null) {
+      serverDbMirror.categories = filterTombstoned(cloudCats, 'categories', 'id');
+      changed = true;
+    } else {
+      serverDbMirror.categories = filterTombstoned(serverDbMirror.categories, 'categories', 'id');
+    }
+
+    const cloudRoutes = parseCatalogNullable(routeCatalog);
+    if (cloudRoutes !== null) {
+      serverDbMirror.routes = filterTombstoned(cloudRoutes, 'routes', 'id');
+      changed = true;
+    } else {
+      serverDbMirror.routes = filterTombstoned(serverDbMirror.routes, 'routes', 'id');
+    }
+
+    const cloudProds = parseCatalogNullable(prodCatalog);
+    if (cloudProds !== null) {
+      const prevProdMap = new Map((serverDbMirror.products || []).map((p: any) => [String(p?.id || ''), p]));
+      const reconciledProds = cloudProds.map((cp: any) => {
+        if (cp && !cp.imageUrl && cp.id) {
+          const prev = prevProdMap.get(String(cp.id));
+          if (prev?.imageUrl && (prev.imageUrl.startsWith('data:') || prev.imageUrl.startsWith('/uploads/'))) {
+            return { ...cp, imageUrl: prev.imageUrl };
+          }
+        }
+        return cp;
+      });
+      serverDbMirror.products = filterTombstoned(reconciledProds, 'products', 'id');
+      changed = true;
+    } else {
+      serverDbMirror.products = filterTombstoned(serverDbMirror.products, 'products', 'id');
+    }
+
+    const cloudShops = parseCatalogNullable(shopCatalog);
+    if (cloudShops !== null) {
+      serverDbMirror.shops = filterTombstoned(cloudShops, 'shops', 'id');
+      changed = true;
+    } else {
+      serverDbMirror.shops = filterTombstoned(serverDbMirror.shops, 'shops', 'id');
+    }
+
+    const cloudOrders = parseCatalogNullable(orderCatalog);
+    if (cloudOrders !== null) {
+      serverDbMirror.orders = filterTombstoned(cloudOrders, 'orders', 'id');
+      changed = true;
+    } else {
+      serverDbMirror.orders = filterTombstoned(serverDbMirror.orders, 'orders', 'id');
+    }
+
+    const cloudAuths = parseCatalogNullable(authCatalog);
+    if (cloudAuths !== null) {
+      serverDbMirror.authorizedEmails = filterTombstoned(cloudAuths, 'authorizedEmails', 'email');
+      changed = true;
+    } else {
+      serverDbMirror.authorizedEmails = filterTombstoned(serverDbMirror.authorizedEmails, 'authorizedEmails', 'email');
+    }
     if (mainAdminDoc && mainAdminDoc.email) {
       serverDbMirror.authorizedEmails = mergeArrayById(
         serverDbMirror.authorizedEmails,
         [mainAdminDoc],
-        'email'
+        'email',
+        serverDbMirror.tombstones?.authorizedEmails
       );
       changed = true;
     }
 
-    const parseCatalog = (docObj: Record<string, any> | null): any[] => {
-      if (!docObj || typeof docObj.itemsJson !== 'string') return [];
-      try {
-        const arr = JSON.parse(docObj.itemsJson);
-        return Array.isArray(arr) ? arr : [];
-      } catch {
-        return [];
-      }
-    };
+    const cloudDues = parseCatalogNullable(dueCatalog);
+    if (cloudDues !== null) {
+      serverDbMirror.dueCollections = filterTombstoned(cloudDues, 'dueCollections', 'id');
+      changed = true;
+    } else {
+      serverDbMirror.dueCollections = filterTombstoned(serverDbMirror.dueCollections, 'dueCollections', 'id');
+    }
 
-    const cloudCats = parseCatalog(catCatalog);
-    if (cloudCats.length > 0) {
-      serverDbMirror.categories = mergeArrayById(serverDbMirror.categories, cloudCats, 'id');
+    const cloudExps = parseCatalogNullable(expCatalog);
+    if (cloudExps !== null) {
+      serverDbMirror.dailyExpenses = filterTombstoned(cloudExps, 'dailyExpenses', 'id');
       changed = true;
-    }
-    const cloudRoutes = parseCatalog(routeCatalog);
-    if (cloudRoutes.length > 0) {
-      serverDbMirror.routes = mergeArrayById(serverDbMirror.routes, cloudRoutes, 'id');
-      changed = true;
-    }
-    const cloudProds = parseCatalog(prodCatalog);
-    if (cloudProds.length > 0) {
-      serverDbMirror.products = mergeArrayById(serverDbMirror.products, cloudProds, 'id');
-      changed = true;
-    }
-    const cloudShops = parseCatalog(shopCatalog);
-    if (cloudShops.length > 0) {
-      serverDbMirror.shops = mergeArrayById(serverDbMirror.shops, cloudShops, 'id');
-      changed = true;
-    }
-    const cloudOrders = parseCatalog(orderCatalog);
-    if (cloudOrders.length > 0) {
-      serverDbMirror.orders = mergeArrayById(serverDbMirror.orders, cloudOrders, 'id');
-      changed = true;
-    }
-    const cloudAuths = parseCatalog(authCatalog);
-    if (cloudAuths.length > 0) {
-      serverDbMirror.authorizedEmails = mergeArrayById(
-        serverDbMirror.authorizedEmails,
-        cloudAuths,
-        'email'
-      );
-      changed = true;
-    }
-    const cloudDues = parseCatalog(dueCatalog);
-    if (cloudDues.length > 0) {
-      serverDbMirror.dueCollections = mergeArrayById(serverDbMirror.dueCollections, cloudDues, 'id');
-      changed = true;
-    }
-    const cloudExps = parseCatalog(expCatalog);
-    if (cloudExps.length > 0) {
-      serverDbMirror.dailyExpenses = mergeArrayById(serverDbMirror.dailyExpenses, cloudExps, 'id');
-      changed = true;
+    } else {
+      serverDbMirror.dailyExpenses = filterTombstoned(serverDbMirror.dailyExpenses, 'dailyExpenses', 'id');
     }
 
     if (changed) {
@@ -450,13 +523,23 @@ function getItemTimestampMs(item: any): number {
   return 0;
 }
 
-function upsertById(list: any[], item: any, idField = 'id'): any[] {
+function upsertById(
+  list: any[],
+  item: any,
+  idField = 'id',
+  colTombstones?: Record<string, number>
+): any[] {
   if (!item || !item[idField]) return list;
+  const key = String(item[idField]);
+  const delMs = Number(colTombstones?.[key] || 0);
+  const nextTime = getItemTimestampMs(item);
+  if (delMs > 0 && nextTime <= delMs) {
+    return list;
+  }
   const idx = list.findIndex((x) => x && x[idField] === item[idField]);
   if (idx >= 0) {
     const prev = list[idx];
     const prevTime = getItemTimestampMs(prev);
-    const nextTime = getItemTimestampMs(item);
     if (prevTime > 0 && nextTime < prevTime) {
       return list;
     }
@@ -467,22 +550,37 @@ function upsertById(list: any[], item: any, idField = 'id'): any[] {
   return [item, ...list];
 }
 
-function mergeArrayById(existing: any[], incoming: any[], idField = 'id'): any[] {
+function mergeArrayById(
+  existing: any[],
+  incoming: any[],
+  idField = 'id',
+  colTombstones?: Record<string, number>
+): any[] {
   if (!Array.isArray(incoming) || incoming.length === 0) return existing;
   const map = new Map<string, any>();
   existing.forEach((item) => {
-    if (item && item[idField]) map.set(String(item[idField]), item);
+    if (item && item[idField]) {
+      const key = String(item[idField]);
+      const delMs = Number(colTombstones?.[key] || 0);
+      if (!delMs || getItemTimestampMs(item) > delMs) {
+        map.set(key, item);
+      }
+    }
   });
   incoming.forEach((item) => {
     if (item && item[idField]) {
       const key = String(item[idField]);
+      const delMs = Number(colTombstones?.[key] || 0);
+      const nextTime = getItemTimestampMs(item);
+      if (delMs > 0 && nextTime <= delMs) {
+        return;
+      }
       const prev = map.get(key);
       if (!prev) {
         map.set(key, item);
         return;
       }
       const prevTime = getItemTimestampMs(prev);
-      const nextTime = getItemTimestampMs(item);
       if (prevTime > 0 && nextTime < prevTime) {
         return; // Keep newer edited record
       }
@@ -724,14 +822,74 @@ async function startServer() {
       let changed = false;
 
       const touchedCatalogs = new Set<string>();
+      if (!serverDbMirror.tombstones || typeof serverDbMirror.tombstones !== 'object') {
+        serverDbMirror.tombstones = {};
+      }
+      const nowMs = Date.now();
+
+      const recordMirrorTombstones = (col: string, ids: string[], ts = nowMs) => {
+        if (!ids || ids.length === 0) return;
+        if (!serverDbMirror.tombstones![col]) serverDbMirror.tombstones![col] = {};
+        for (const id of ids) {
+          if (id) {
+            serverDbMirror.tombstones![col][id] = Math.max(ts, Number(serverDbMirror.tombstones![col][id] || 0));
+          }
+        }
+        touchedCatalogs.add('tombstones');
+      };
+
+      const clearMirrorTombstones = (col: string, ids: string[]) => {
+        if (!ids || ids.length === 0 || !serverDbMirror.tombstones?.[col]) return;
+        let removed = false;
+        for (const id of ids) {
+          if (id && id in serverDbMirror.tombstones![col]) {
+            delete serverDbMirror.tombstones![col][id];
+            removed = true;
+          }
+        }
+        if (removed) touchedCatalogs.add('tombstones');
+      };
+
+      if (body.tombstones && typeof body.tombstones === 'object' && !Array.isArray(body.tombstones)) {
+        if (body.replaceAll) {
+          serverDbMirror.tombstones = body.tombstones;
+        } else {
+          for (const [col, entries] of Object.entries(body.tombstones)) {
+            if (entries && typeof entries === 'object') {
+              if (!serverDbMirror.tombstones[col]) serverDbMirror.tombstones[col] = {};
+              for (const [id, ts] of Object.entries(entries as Record<string, any>)) {
+                const numTs = Number(ts || 0);
+                if (numTs > Number(serverDbMirror.tombstones[col][id] || 0)) {
+                  serverDbMirror.tombstones[col][id] = numTs;
+                }
+              }
+            }
+          }
+        }
+        touchedCatalogs.add('tombstones');
+        changed = true;
+      }
 
       if (body.upsertCollection && body.item) {
         const col = body.upsertCollection as keyof ServerDatabaseMirror;
         if (Array.isArray(serverDbMirror[col])) {
           const idField = col === 'authorizedEmails' ? 'email' : 'id';
-          (serverDbMirror[col] as any[]) = upsertById(serverDbMirror[col] as any[], body.item, idField);
-          touchedCatalogs.add(String(col));
-          changed = true;
+          const itemKey = String(body.item[idField] || '');
+          const delMs = Number(serverDbMirror.tombstones?.[String(col)]?.[itemKey] || 0);
+          const itemTime = getItemTimestampMs(body.item);
+          if (delMs === 0 || itemTime > delMs) {
+            if (itemKey && delMs > 0) {
+              clearMirrorTombstones(String(col), [itemKey]);
+            }
+            (serverDbMirror[col] as any[]) = upsertById(
+              serverDbMirror[col] as any[],
+              body.item,
+              idField,
+              serverDbMirror.tombstones?.[String(col)]
+            );
+            touchedCatalogs.add(String(col));
+            changed = true;
+          }
         }
       }
 
@@ -739,8 +897,10 @@ async function startServer() {
         const col = body.deleteCollection as keyof ServerDatabaseMirror;
         if (Array.isArray(serverDbMirror[col])) {
           const idField = col === 'authorizedEmails' ? 'email' : 'id';
+          const targetKey = String(body.deleteId);
+          recordMirrorTombstones(String(col), [targetKey], nowMs);
           (serverDbMirror[col] as any[]) = (serverDbMirror[col] as any[]).filter(
-            (x) => x && String(x[idField]).toLowerCase() !== String(body.deleteId).toLowerCase() && String(x.id) !== String(body.deleteId)
+            (x) => x && String(x[idField]).toLowerCase() !== targetKey.toLowerCase() && String(x.id) !== targetKey
           );
           touchedCatalogs.add(String(col));
           changed = true;
@@ -755,6 +915,16 @@ async function startServer() {
           const col = colName as keyof ServerDatabaseMirror;
           if (Array.isArray(serverDbMirror[col])) {
             if (col === 'authorizedEmails') {
+              const removedAuthIds = (serverDbMirror[col] as any[])
+                .filter(
+                  (x) =>
+                    x &&
+                    String(x.email || '').toLowerCase() !== 'foridahmed6682@gmail.com' &&
+                    String(x.email || '').toLowerCase() !== 'ahmedmdforid39@gmail.com'
+                )
+                .map((x) => String(x.email || x.id || ''))
+                .filter(Boolean);
+              recordMirrorTombstones('authorizedEmails', removedAuthIds, nowMs);
               (serverDbMirror[col] as any[]) = (serverDbMirror[col] as any[]).filter(
                 (x) =>
                   x &&
@@ -762,6 +932,8 @@ async function startServer() {
                     String(x.email || '').toLowerCase() === 'ahmedmdforid39@gmail.com')
               );
             } else {
+              const removedIds = (serverDbMirror[col] as any[]).map((x) => String(x?.id || '')).filter(Boolean);
+              recordMirrorTombstones(String(col), removedIds, nowMs);
               (serverDbMirror[col] as any[]) = [];
             }
             touchedCatalogs.add(String(col));
@@ -772,114 +944,64 @@ async function startServer() {
 
       const replaceAll = Boolean(body.replaceAll);
 
-      if (Array.isArray(body.products)) {
+      const handleArraySync = (col: keyof ServerDatabaseMirror, incoming: any[], idField = 'id') => {
+        const colKey = String(col);
         if (replaceAll) {
-          const oldProdMap = new Map(
-            (serverDbMirror.products || []).map((p: any) => [String(p?.id || ''), p])
+          const incomingIds = new Set(incoming.map((x) => String(x?.[idField] || '')).filter(Boolean));
+          const removedIds = ((serverDbMirror[col] as any[]) || [])
+            .map((x) => String(x?.[idField] || ''))
+            .filter((id) => id && !incomingIds.has(id));
+          if (removedIds.length > 0 && !body.skipTombstoneDiff) {
+            recordMirrorTombstones(colKey, removedIds, nowMs);
+          }
+          clearMirrorTombstones(colKey, Array.from(incomingIds));
+
+          if (col === 'products') {
+            const oldProdMap = new Map(
+              (serverDbMirror.products || []).map((p: any) => [String(p?.id || ''), p])
+            );
+            serverDbMirror.products = incoming.map((p: any) => {
+              if (p && p.imageUrl === undefined && p.id && oldProdMap.has(String(p.id))) {
+                const prev = oldProdMap.get(String(p.id));
+                if (prev?.imageUrl) return { ...p, imageUrl: prev.imageUrl };
+              }
+              return p;
+            });
+          } else if (col === 'authorizedEmails' && incoming.length > 0) {
+            serverDbMirror.authorizedEmails = mergeArrayById(
+              incoming,
+              serverDbMirror.authorizedEmails.filter(
+                (x: any) => String(x?.email || '').toLowerCase() === 'foridahmed6682@gmail.com'
+              ),
+              'email'
+            );
+          } else {
+            (serverDbMirror[col] as any[]) = incoming;
+          }
+          touchedCatalogs.add(colKey);
+          changed = true;
+        } else if (incoming.length > 0) {
+          (serverDbMirror[col] as any[]) = mergeArrayById(
+            serverDbMirror[col] as any[],
+            incoming,
+            idField,
+            serverDbMirror.tombstones?.[colKey]
           );
-          serverDbMirror.products = body.products.map((p: any) => {
-            if (p && !p.imageUrl && p.id && oldProdMap.has(String(p.id))) {
-              const prev = oldProdMap.get(String(p.id));
-              if (prev?.imageUrl) return { ...p, imageUrl: prev.imageUrl };
-            }
-            return p;
-          });
-          touchedCatalogs.add('products');
-          changed = true;
-        } else if (body.products.length > 0) {
-          serverDbMirror.products = mergeArrayById(serverDbMirror.products, body.products, 'id');
-          touchedCatalogs.add('products');
+          touchedCatalogs.add(colKey);
           changed = true;
         }
-      }
-      if (Array.isArray(body.shops)) {
-        if (replaceAll) {
-          serverDbMirror.shops = body.shops;
-          touchedCatalogs.add('shops');
-          changed = true;
-        } else if (body.shops.length > 0) {
-          serverDbMirror.shops = mergeArrayById(serverDbMirror.shops, body.shops, 'id');
-          touchedCatalogs.add('shops');
-          changed = true;
-        }
-      }
-      if (Array.isArray(body.orders)) {
-        if (replaceAll) {
-          serverDbMirror.orders = body.orders;
-          touchedCatalogs.add('orders');
-          changed = true;
-        } else if (body.orders.length > 0) {
-          serverDbMirror.orders = mergeArrayById(serverDbMirror.orders, body.orders, 'id');
-          touchedCatalogs.add('orders');
-          changed = true;
-        }
-      }
-      if (Array.isArray(body.categories)) {
-        if (replaceAll) {
-          serverDbMirror.categories = body.categories;
-          touchedCatalogs.add('categories');
-          changed = true;
-        } else if (body.categories.length > 0) {
-          serverDbMirror.categories = mergeArrayById(serverDbMirror.categories, body.categories, 'id');
-          touchedCatalogs.add('categories');
-          changed = true;
-        }
-      }
-      if (Array.isArray(body.routes)) {
-        if (replaceAll) {
-          serverDbMirror.routes = body.routes;
-          touchedCatalogs.add('routes');
-          changed = true;
-        } else if (body.routes.length > 0) {
-          serverDbMirror.routes = mergeArrayById(serverDbMirror.routes, body.routes, 'id');
-          touchedCatalogs.add('routes');
-          changed = true;
-        }
-      }
-      if (Array.isArray(body.authorizedEmails)) {
-        if (replaceAll && body.authorizedEmails.length > 0) {
-          serverDbMirror.authorizedEmails = mergeArrayById(body.authorizedEmails, serverDbMirror.authorizedEmails.filter((x: any) => String(x?.email || '').toLowerCase() === 'foridahmed6682@gmail.com'), 'email');
-          touchedCatalogs.add('authorizedEmails');
-          changed = true;
-        } else if (body.authorizedEmails.length > 0) {
-          serverDbMirror.authorizedEmails = mergeArrayById(serverDbMirror.authorizedEmails, body.authorizedEmails, 'email');
-          touchedCatalogs.add('authorizedEmails');
-          changed = true;
-        }
-      }
-      if (Array.isArray(body.dueCollections)) {
-        if (replaceAll) {
-          serverDbMirror.dueCollections = body.dueCollections;
-          touchedCatalogs.add('dueCollections');
-          changed = true;
-        } else if (body.dueCollections.length > 0) {
-          serverDbMirror.dueCollections = mergeArrayById(serverDbMirror.dueCollections, body.dueCollections, 'id');
-          touchedCatalogs.add('dueCollections');
-          changed = true;
-        }
-      }
-      if (Array.isArray(body.dailyExpenses)) {
-        if (replaceAll) {
-          serverDbMirror.dailyExpenses = body.dailyExpenses;
-          touchedCatalogs.add('dailyExpenses');
-          changed = true;
-        } else if (body.dailyExpenses.length > 0) {
-          serverDbMirror.dailyExpenses = mergeArrayById(serverDbMirror.dailyExpenses, body.dailyExpenses, 'id');
-          touchedCatalogs.add('dailyExpenses');
-          changed = true;
-        }
-      }
-      if (Array.isArray(body.staffTargets)) {
-        if (replaceAll) {
-          serverDbMirror.staffTargets = body.staffTargets;
-          touchedCatalogs.add('staffTargets');
-          changed = true;
-        } else if (body.staffTargets.length > 0) {
-          serverDbMirror.staffTargets = mergeArrayById(serverDbMirror.staffTargets, body.staffTargets, 'id');
-          touchedCatalogs.add('staffTargets');
-          changed = true;
-        }
-      }
+      };
+
+      if (Array.isArray(body.products)) handleArraySync('products', body.products, 'id');
+      if (Array.isArray(body.shops)) handleArraySync('shops', body.shops, 'id');
+      if (Array.isArray(body.orders)) handleArraySync('orders', body.orders, 'id');
+      if (Array.isArray(body.categories)) handleArraySync('categories', body.categories, 'id');
+      if (Array.isArray(body.routes)) handleArraySync('routes', body.routes, 'id');
+      if (Array.isArray(body.authorizedEmails)) handleArraySync('authorizedEmails', body.authorizedEmails, 'email');
+      if (Array.isArray(body.dueCollections)) handleArraySync('dueCollections', body.dueCollections, 'id');
+      if (Array.isArray(body.dailyExpenses)) handleArraySync('dailyExpenses', body.dailyExpenses, 'id');
+      if (Array.isArray(body.staffTargets)) handleArraySync('staffTargets', body.staffTargets, 'id');
+
       if (body.businessInfo && typeof body.businessInfo === 'object') {
         serverDbMirror.businessInfo = { ...(serverDbMirror.businessInfo || {}), ...body.businessInfo };
         changed = true;
@@ -891,7 +1013,8 @@ async function startServer() {
           body.deleteCollection ||
           body.clearCollection ||
           body.businessInfo ||
-          body.forceCatalogSync
+          body.forceCatalogSync ||
+          body.tombstones
       );
       const skipFirestoreWrite = Boolean(body.skipFirestoreWrite);
 
@@ -899,9 +1022,13 @@ async function startServer() {
         saveServerDbMirror();
         if (!skipFirestoreWrite && (isExplicitMutation || touchedCatalogs.size > 0)) {
           touchedCatalogs.forEach((catKey) => {
-            const list = (serverDbMirror as any)[catKey];
-            if (Array.isArray(list)) {
-              writeFirestoreCatalogViaPatch(catKey, list);
+            if (catKey === 'tombstones') {
+              writeFirestoreCatalogViaPatch('tombstones', serverDbMirror.tombstones || {});
+            } else {
+              const list = (serverDbMirror as any)[catKey];
+              if (Array.isArray(list)) {
+                writeFirestoreCatalogViaPatch(catKey, list);
+              }
             }
           });
         }
