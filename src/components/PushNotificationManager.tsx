@@ -192,8 +192,7 @@ export const PushNotificationManager: React.FC<PushNotificationManagerProps> = (
         const isRoleMatch =
           target === 'all' ||
           target === currentRole ||
-          (target === 'field_team' && (currentRole === 'sr' || currentRole === 'dsr' || currentRole === 'admin')) ||
-          (target === 'dsr' && currentRole === 'sr');
+          (target === 'field_team' && (currentRole === 'sr' || currentRole === 'dsr' || currentRole === 'admin'));
 
         if (isRoleMatch) {
           setIncomingAlert({

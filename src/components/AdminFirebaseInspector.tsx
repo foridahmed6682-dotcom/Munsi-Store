@@ -173,51 +173,35 @@ export const AdminFirebaseInspector: React.FC<AdminFirebaseInspectorProps> = ({
 
   // Derived effective datasets (Remote if inspected, otherwise live props)
   const effectiveOrders = useMemo(() => {
-    return inspectionData?.remoteData.orders && inspectionData.remoteData.orders.length > 0
-      ? inspectionData.remoteData.orders
-      : orders;
+    return inspectionData ? inspectionData.remoteData.orders : orders;
   }, [inspectionData, orders]);
 
   const effectiveShops = useMemo(() => {
-    return inspectionData?.remoteData.shops && inspectionData.remoteData.shops.length > 0
-      ? inspectionData.remoteData.shops
-      : shops;
+    return inspectionData ? inspectionData.remoteData.shops : shops;
   }, [inspectionData, shops]);
 
   const effectiveProducts = useMemo(() => {
-    return inspectionData?.remoteData.products && inspectionData.remoteData.products.length > 0
-      ? inspectionData.remoteData.products
-      : products;
+    return inspectionData ? inspectionData.remoteData.products : products;
   }, [inspectionData, products]);
 
   const effectiveCategories = useMemo(() => {
-    return inspectionData?.remoteData.categories && inspectionData.remoteData.categories.length > 0
-      ? inspectionData.remoteData.categories
-      : categories;
+    return inspectionData ? inspectionData.remoteData.categories : categories;
   }, [inspectionData, categories]);
 
   const effectiveRoutes = useMemo(() => {
-    return inspectionData?.remoteData.routes && inspectionData.remoteData.routes.length > 0
-      ? inspectionData.remoteData.routes
-      : routes;
+    return inspectionData ? inspectionData.remoteData.routes : routes;
   }, [inspectionData, routes]);
 
   const effectiveAuthorizedEmails = useMemo(() => {
-    return inspectionData?.remoteData.authorizedEmails && inspectionData.remoteData.authorizedEmails.length > 0
-      ? inspectionData.remoteData.authorizedEmails
-      : authorizedEmails;
+    return inspectionData ? inspectionData.remoteData.authorizedEmails : authorizedEmails;
   }, [inspectionData, authorizedEmails]);
 
   const effectiveDueCollections = useMemo(() => {
-    return inspectionData?.remoteData.dueCollections && inspectionData.remoteData.dueCollections.length > 0
-      ? inspectionData.remoteData.dueCollections
-      : dueCollections;
+    return inspectionData ? inspectionData.remoteData.dueCollections : dueCollections;
   }, [inspectionData, dueCollections]);
 
   const effectiveDailyExpenses = useMemo(() => {
-    return inspectionData?.remoteData.dailyExpenses && inspectionData.remoteData.dailyExpenses.length > 0
-      ? inspectionData.remoteData.dailyExpenses
-      : dailyExpenses;
+    return inspectionData ? inspectionData.remoteData.dailyExpenses : dailyExpenses;
   }, [inspectionData, dailyExpenses]);
 
   // Copy JSON handler

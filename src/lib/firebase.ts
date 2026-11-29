@@ -637,6 +637,7 @@ export async function deleteItemFromServerMirror(deleteCollection: string, delet
 
 export async function pushBulkDataToServerMirror(payload: {
   replaceAll?: boolean;
+  skipFirestoreWrite?: boolean;
   products?: Product[];
   shops?: Shop[];
   orders?: Order[];
@@ -649,10 +650,16 @@ export async function pushBulkDataToServerMirror(payload: {
   businessInfo?: BusinessInfo;
 }): Promise<boolean> {
   try {
+    const sanitizedPayload = payload.products
+      ? {
+          ...payload,
+          products: payload.products.map(({ _offlineBlobUrl, ...rest }: any) => rest),
+        }
+      : payload;
     const res = await fetch('/api/db/mirror', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(sanitizedPayload),
     });
     if (res.ok) {
       serverBackendRetryAfter = 0;
@@ -734,6 +741,7 @@ export function cleanForFirestore<T extends Record<string, any>>(obj: T): any {
   }
   const cleaned: Record<string, any> = {};
   for (const [key, value] of Object.entries(obj)) {
+    if (key === '_offlineBlobUrl') continue;
     if (value !== undefined) {
       if (value !== null && typeof value === 'object' && !(value instanceof Date)) {
         cleaned[key] = cleanForFirestore(value);
@@ -1288,7 +1296,7 @@ export function subscribeToCloudShops(onData: (shops: Shop[]) => void) {
             const merged = mergeLocalAndCloud(getShops(), clean, deletedIds, 'id', true);
             saveShops(merged); // Saves to IndexedDB
             onData(merged);    // Updates UI
-            pushBulkDataToServerMirror({ shops: merged }).catch(() => {}); // Saves to Server Disk Mirror
+            pushBulkDataToServerMirror({ shops: merged, skipFirestoreWrite: true }).catch(() => {}); // Saves to Server Disk Mirror
           }
         } catch {
           syncFromLocalMirror();
@@ -1318,7 +1326,7 @@ export function subscribeToCloudShops(onData: (shops: Shop[]) => void) {
             const merged = mergeLocalAndCloud(getShops(), clean, deletedIds, 'id', true);
             saveShops(merged);
             onData(merged);
-            pushBulkDataToServerMirror({ shops: merged }).catch(() => {});
+            pushBulkDataToServerMirror({ shops: merged, skipFirestoreWrite: true }).catch(() => {});
           }
         },
         (error) => {
@@ -1383,7 +1391,7 @@ export function subscribeToCloudProducts(onData: (products: Product[]) => void) 
             const merged = mergeLocalAndCloud(getProducts(), clean, deletedIds, 'id', true);
             saveProducts(merged); // Saves to IndexedDB
             onData(merged);       // Updates UI
-            pushBulkDataToServerMirror({ products: merged }).catch(() => {}); // Saves to Server Disk Mirror
+            pushBulkDataToServerMirror({ products: merged, skipFirestoreWrite: true }).catch(() => {}); // Saves to Server Disk Mirror
           }
         } catch {
           syncFromLocalMirror();
@@ -1413,7 +1421,7 @@ export function subscribeToCloudProducts(onData: (products: Product[]) => void) 
             const merged = mergeLocalAndCloud(getProducts(), clean, deletedIds, 'id', true);
             saveProducts(merged);
             onData(merged);
-            pushBulkDataToServerMirror({ products: merged }).catch(() => {});
+            pushBulkDataToServerMirror({ products: merged, skipFirestoreWrite: true }).catch(() => {});
           }
         },
         (error) => {
@@ -1499,7 +1507,7 @@ export function subscribeToCloudOrders(onData: (orders: Order[]) => void) {
             const filtered = getOrders().filter((o) => o && !deletedIds.has(o.id));
             saveOrders(filtered);
             onData(filtered);
-            pushBulkDataToServerMirror({ orders: filtered }).catch(() => {});
+            pushBulkDataToServerMirror({ orders: filtered, skipFirestoreWrite: true }).catch(() => {});
           }
         },
         () => {}
@@ -1523,7 +1531,7 @@ export function subscribeToCloudOrders(onData: (orders: Order[]) => void) {
             );
             saveOrders(merged); // Saves to IndexedDB
             onData(merged);     // Updates UI
-            pushBulkDataToServerMirror({ orders: merged }).catch(() => {}); // Saves to Server Disk Mirror
+            pushBulkDataToServerMirror({ orders: merged, skipFirestoreWrite: true }).catch(() => {}); // Saves to Server Disk Mirror
           }
         } catch {
           syncFromLocalMirror();
@@ -1555,7 +1563,7 @@ export function subscribeToCloudOrders(onData: (orders: Order[]) => void) {
             );
             saveOrders(merged);
             onData(merged);
-            pushBulkDataToServerMirror({ orders: merged }).catch(() => {});
+            pushBulkDataToServerMirror({ orders: merged, skipFirestoreWrite: true }).catch(() => {});
           }
         },
         (error) => {
@@ -1824,7 +1832,7 @@ export function subscribeToCloudCategories(onData: (categories: Category[]) => v
           const merged = mergeLocalAndCloud(getCategories(), clean, deletedIds, 'id', true);
           saveCategories(merged);
           onData(merged);
-          pushBulkDataToServerMirror({ categories: merged }).catch(() => {});
+          pushBulkDataToServerMirror({ categories: merged, skipFirestoreWrite: true }).catch(() => {});
         }
       } catch {
         pollFirebaseDirect();
@@ -1853,7 +1861,7 @@ export function subscribeToCloudCategories(onData: (categories: Category[]) => v
           const merged = mergeLocalAndCloud(getCategories(), clean, deletedIds, 'id', true);
           saveCategories(merged);
           onData(merged);
-          pushBulkDataToServerMirror({ categories: merged }).catch(() => {});
+          pushBulkDataToServerMirror({ categories: merged, skipFirestoreWrite: true }).catch(() => {});
         }
       },
       (error) => {
@@ -1963,7 +1971,7 @@ export function subscribeToCloudRoutes(onData: (routes: Route[]) => void) {
           if (merged.length > 0) {
             saveRoutes(merged);
             onData(merged);
-            pushBulkDataToServerMirror({ routes: merged }).catch(() => {});
+            pushBulkDataToServerMirror({ routes: merged, skipFirestoreWrite: true }).catch(() => {});
           }
         }
       } catch {
@@ -1993,7 +2001,7 @@ export function subscribeToCloudRoutes(onData: (routes: Route[]) => void) {
           const merged = deduplicateRoutes(mergeLocalAndCloud(getRoutes(), clean, deletedIds, 'id', true));
           saveRoutes(merged);
           onData(merged);
-          pushBulkDataToServerMirror({ routes: merged }).catch(() => {});
+          pushBulkDataToServerMirror({ routes: merged, skipFirestoreWrite: true }).catch(() => {});
         }
       },
       (error) => {
@@ -2133,7 +2141,7 @@ export function subscribeToAuthorizedEmails(onData: (emails: AuthorizedUserEmail
       const deduped = deduplicateAuthorizedEmails(list);
       if (deduped.length > 0) {
         onData(deduped);
-        pushBulkDataToServerMirror({ authorizedEmails: deduped }).catch(() => {});
+        pushBulkDataToServerMirror({ authorizedEmails: deduped, skipFirestoreWrite: true }).catch(() => {});
       }
     },
     (error) => {
@@ -2177,7 +2185,7 @@ export async function saveAuthorizedEmailToCloud(authEmail: AuthorizedUserEmail)
     // Synchronize to /users collection if user document exists for this email
     try {
       const usersSnap = await getDocs(collection(db, 'users'));
-      usersSnap.forEach(async (uDoc) => {
+      for (const uDoc of usersSnap.docs) {
         const uData = uDoc.data() as AppUser;
         if (uData.email && uData.email.toLowerCase().trim() === emailClean) {
           const effectiveRole = isMainSuperAdmin(emailClean) ? 'admin' : authEmail.role;
@@ -2203,7 +2211,7 @@ export async function saveAuthorizedEmailToCloud(authEmail: AuthorizedUserEmail)
             }
           }
         }
-      });
+      }
     } catch (userSyncErr) {
       tripFirestoreQuotaCircuitBreaker(userSyncErr);
     }
@@ -2239,7 +2247,7 @@ export async function deleteAuthorizedEmailFromCloud(email: string) {
     // Also update any matching user in /users to 'customer' role immediately
     try {
       const usersSnap = await getDocs(collection(db, 'users'));
-      usersSnap.forEach(async (uDoc) => {
+      for (const uDoc of usersSnap.docs) {
         const uData = uDoc.data() as AppUser;
         if (uData.email && uData.email.toLowerCase().trim() === emailClean) {
           await updateDoc(doc(db, 'users', uDoc.id), {
@@ -2252,7 +2260,7 @@ export async function deleteAuthorizedEmailFromCloud(email: string) {
             // ignore
           }
         }
-      });
+      }
     } catch (userSyncErr) {
       tripFirestoreQuotaCircuitBreaker(userSyncErr);
     }
@@ -2319,11 +2327,15 @@ export const subscribeToCloudBusinessInfo = subscribeToBusinessInfo;
 export async function saveBusinessInfoToCloud(info: BusinessInfo) {
   const path = 'settings/businessInfo';
   const cleaned = cleanForFirestore(info);
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    enqueueOfflineAction('upsert', 'businessInfo', 'businessInfo', cleaned);
+  }
   pushBulkDataToServerMirror({ businessInfo: cleaned });
   if (isFirestoreQuotaExhausted()) return;
   try {
     await setDoc(doc(db, 'settings', 'businessInfo'), cleaned);
   } catch (error) {
+    enqueueOfflineAction('upsert', 'businessInfo', 'businessInfo', cleaned);
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
@@ -2366,7 +2378,7 @@ export function subscribeToCloudDueCollections(onData: (collections: DueCollecti
             );
             saveDueCollections(merged); // Saves to IndexedDB
             onData(merged);            // Updates UI
-            pushBulkDataToServerMirror({ dueCollections: merged }).catch(() => {}); // Saves to Server Disk Mirror
+            pushBulkDataToServerMirror({ dueCollections: merged, skipFirestoreWrite: true }).catch(() => {}); // Saves to Server Disk Mirror
           }
         } catch {
           syncFromLocalMirror();
@@ -2396,7 +2408,7 @@ export function subscribeToCloudDueCollections(onData: (collections: DueCollecti
             );
             saveDueCollections(merged);
             onData(merged);
-            pushBulkDataToServerMirror({ dueCollections: merged }).catch(() => {});
+            pushBulkDataToServerMirror({ dueCollections: merged, skipFirestoreWrite: true }).catch(() => {});
           }
         },
         (error) => {
@@ -2452,7 +2464,7 @@ export function subscribeToCloudDailyExpenses(onData: (expenses: DailyExpenseRec
             list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
             saveDailyExpenses(list); // Saves to IndexedDB
             onData(list);           // Updates UI
-            pushBulkDataToServerMirror({ dailyExpenses: list }).catch(() => {}); // Saves to Server Disk Mirror
+            pushBulkDataToServerMirror({ dailyExpenses: list, skipFirestoreWrite: true }).catch(() => {}); // Saves to Server Disk Mirror
           }
         } catch {
           syncFromLocalMirror();
@@ -2482,7 +2494,7 @@ export function subscribeToCloudDailyExpenses(onData: (expenses: DailyExpenseRec
             );
             saveDailyExpenses(merged);
             onData(merged);
-            pushBulkDataToServerMirror({ dailyExpenses: merged }).catch(() => {});
+            pushBulkDataToServerMirror({ dailyExpenses: merged, skipFirestoreWrite: true }).catch(() => {});
           }
         },
         (error) => {
@@ -2505,23 +2517,31 @@ export function subscribeToCloudDailyExpenses(onData: (expenses: DailyExpenseRec
 export async function saveDailyExpenseToCloud(expense: DailyExpenseRecord) {
   const path = `dailyExpenses/${expense.id}`;
   const cleaned = cleanForFirestore(expense);
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    enqueueOfflineAction('upsert', 'dailyExpenses', expense.id, cleaned);
+  }
   await syncItemToServerMirror('dailyExpenses', cleaned);
   if (isFirestoreQuotaExhausted()) return;
   try {
     await setDoc(doc(db, 'dailyExpenses', expense.id), cleaned);
     await upsertItemInFirebaseCatalog('dailyExpenses', cleaned, 'id');
   } catch (error) {
+    enqueueOfflineAction('upsert', 'dailyExpenses', expense.id, cleaned);
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
 export async function deleteDailyExpenseFromCloud(expenseId: string) {
   const path = `dailyExpenses/${expenseId}`;
+  enqueueOfflineAction('delete', 'dailyExpenses', expenseId);
   await deleteItemFromServerMirror('dailyExpenses', expenseId);
   if (isFirestoreQuotaExhausted()) return;
   try {
     await deleteDoc(doc(db, 'dailyExpenses', expenseId));
     await removeItemFromFirebaseCatalog('dailyExpenses', expenseId, 'id');
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      removeOfflineActionByEntity('dailyExpenses', expenseId);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -2577,12 +2597,16 @@ export async function saveStaffTargetToCloud(target: StaffTargetConfig) {
   const safeId = target.id || target.email.toLowerCase().trim().replace(/[@.]/g, '_');
   const path = `staffTargets/${safeId}`;
   const cleaned = cleanForFirestore({ ...target, id: safeId });
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    enqueueOfflineAction('upsert', 'staffTargets', safeId, cleaned);
+  }
   await syncItemToServerMirror('staffTargets', cleaned);
   if (isFirestoreQuotaExhausted()) return;
   try {
     await setDoc(doc(db, 'staffTargets', safeId), cleaned);
     await upsertItemInFirebaseCatalog('staffTargets', cleaned, 'id');
   } catch (error) {
+    enqueueOfflineAction('upsert', 'staffTargets', safeId, cleaned);
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
@@ -2655,12 +2679,18 @@ export async function clearCollectionFromServerMirror(clearCollection: string | 
 
 export async function deleteDueCollectionFromCloud(recordId: string) {
   const path = `dueCollections/${recordId}`;
+  enqueueOfflineAction('delete', 'dueCollections', recordId);
   await deleteItemFromServerMirror('dueCollections', recordId);
   if (isFirestoreQuotaExhausted()) return;
-  await removeItemFromFirebaseCatalog('dueCollections', recordId, 'id');
-  deleteDoc(doc(db, 'dueCollections', recordId)).catch((error) => {
+  try {
+    await removeItemFromFirebaseCatalog('dueCollections', recordId, 'id');
+    await deleteDoc(doc(db, 'dueCollections', recordId));
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      removeOfflineActionByEntity('dueCollections', recordId);
+    }
+  } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
-  });
+  }
 }
 
 export async function deleteDueCollectionsBatchFromCloud(recordIds: string[]) {
@@ -2681,7 +2711,7 @@ export async function deleteDueCollectionsBatchFromCloud(recordIds: string[]) {
   try {
     const catalog = await readFirestoreCatalogDirect<DueCollectionRecord>('dueCollections');
     const remainingCatalog = catalog.filter((c) => !idsSet.has(c.id));
-    await writeFirestoreCatalogDirect('dueCollections', remainingCatalog);
+    await writeFirestoreCatalogDirect('dueCollections', remainingCatalog, true);
   } catch {
     // catalog write error ignored
   }
@@ -2815,8 +2845,16 @@ export async function flushOfflinePendingActionsToFirebase(): Promise<number> {
 
       if (act.type === 'delete') {
         if (!isFirestoreQuotaExhausted()) {
-          if (act.entity === 'products' || act.entity === 'shops' || act.entity === 'orders' || act.entity === 'categories' || act.entity === 'routes' || act.entity === 'dueCollections' || act.entity === 'dailyExpenses') {
+          if (act.entity === 'products' || act.entity === 'shops' || act.entity === 'orders' || act.entity === 'categories' || act.entity === 'routes' || act.entity === 'dueCollections' || act.entity === 'dailyExpenses' || act.entity === 'staffTargets') {
             await deleteDoc(doc(db, act.entity, act.entityId)).then(() => { firestoreOk = true; }).catch(() => {});
+            if (act.entity === 'orders') {
+              await setDoc(doc(db, 'tombstones', act.entityId), {
+                id: act.entityId,
+                collection: 'orders',
+                deletedAtMs: Date.now(),
+                deletedAtIso: new Date().toISOString(),
+              }).catch(() => {});
+            }
           }
         }
         await deleteItemFromServerMirror(act.entity, act.entityId).then((ok) => { if (ok) mirrorOk = true; }).catch(() => {});
@@ -2855,6 +2893,11 @@ export async function flushOfflinePendingActionsToFirebase(): Promise<number> {
               const cur = getShops();
               if (cur.some((s) => s.id === act.entityId && (s as any)._isOfflinePending)) {
                 saveShops(cur.map((s) => (s.id === act.entityId ? { ...s, _isOfflinePending: false } : s)));
+              }
+            } else if (act.entity === 'routes') {
+              const cur = getRoutes();
+              if (cur.some((r) => r.id === act.entityId && (r as any)._isOfflinePending)) {
+                saveRoutes(cur.map((r) => (r.id === act.entityId ? { ...r, _isOfflinePending: false } : r)));
               }
             }
           }

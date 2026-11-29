@@ -93,7 +93,7 @@ export const CustomerProductDetailsView: React.FC<ProductDetailsProps> = ({
       {/* Top Hero Image Stage with rounded bottom & studio contrast */}
       <div
         onClick={() => {
-          if (product.imageUrl) setIsLightboxOpen(true);
+          if (product.imageUrl || product._offlineBlobUrl) setIsLightboxOpen(true);
         }}
         title="ফুল ছবি দেখতে ক্লিক করুন"
         className="relative h-[340px] sm:h-[420px] bg-gradient-to-b from-[#FDFDFE] via-[#F4F6F9] to-[#EAEFF5] cursor-pointer flex items-center justify-center p-6 sm:p-8"
@@ -117,7 +117,7 @@ export const CustomerProductDetailsView: React.FC<ProductDetailsProps> = ({
         <div className="absolute inset-0 bg-gradient-to-t from-black/15 via-transparent to-black/15 pointer-events-none rounded-b-[3rem]" />
 
         {/* Full Image Zoom Badge Button */}
-        {product.imageUrl && (
+        {(product.imageUrl || product._offlineBlobUrl) && (
           <button
             type="button"
             onClick={(e) => {

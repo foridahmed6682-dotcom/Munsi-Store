@@ -223,8 +223,14 @@ export async function removeKeyValFromIndexedDB(key: string): Promise<boolean> {
 // In-memory cache for fast blob object URLs
 const offlineObjectUrlCache = new Map<string, string>();
 const cachedImageSourceUrlMap = new Map<string, string>();
-const attemptedPrecacheKeys = new Set<string>();
+const attemptedPrecacheCounts = new Map<string, number>();
 const offlineImageCacheListeners = new Set<() => void>();
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    attemptedPrecacheCounts.clear();
+  });
+}
 
 let notifyTimer: ReturnType<typeof setTimeout> | null = null;
 function notifyOfflineImageCacheListeners() {
@@ -437,7 +443,6 @@ function startPrecacheWorkers(): void {
           const skipped = pendingPrecacheQueue.shift();
           if (skipped) {
             queuedPrecacheIds.delete(skipped.id);
-            attemptedPrecacheKeys.delete(`${skipped.id}::${skipped.imageUrl}`);
           }
         }
         break;
@@ -445,9 +450,12 @@ function startPrecacheWorkers(): void {
       const task = pendingPrecacheQueue.shift();
       if (!task) break;
       queuedPrecacheIds.delete(task.id);
+      const attemptKey = `${task.id}::${task.imageUrl}`;
       const ok = await saveProductImageToIndexedDB(task.id, task.imageUrl).catch(() => false);
-      if (!ok && typeof navigator !== 'undefined' && !navigator.onLine) {
-        attemptedPrecacheKeys.delete(`${task.id}::${task.imageUrl}`);
+      if (ok) {
+        attemptedPrecacheCounts.delete(attemptKey);
+      } else if (typeof navigator === 'undefined' || navigator.onLine) {
+        attemptedPrecacheCounts.set(attemptKey, (attemptedPrecacheCounts.get(attemptKey) || 0) + 1);
       }
     }
   };
@@ -481,8 +489,8 @@ export function precacheProductImagesToIndexedDB(
     }
     if (queuedPrecacheIds.has(p.id)) continue;
     const attemptKey = `${p.id}::${url}`;
-    if (attemptedPrecacheKeys.has(attemptKey)) continue;
-    attemptedPrecacheKeys.add(attemptKey);
+    const prevAttempts = attemptedPrecacheCounts.get(attemptKey) || 0;
+    if (prevAttempts >= 3) continue;
     queuedPrecacheIds.add(p.id);
     pendingPrecacheQueue.push({ id: p.id, imageUrl: url });
     added = true;
@@ -494,7 +502,7 @@ export function precacheProductImagesToIndexedDB(
 }
 
 export function clearFailedImagePrecacheHistory(): void {
-  attemptedPrecacheKeys.clear();
+  attemptedPrecacheCounts.clear();
 }
 
 /**
@@ -637,7 +645,7 @@ export async function clearAllIndexedDBData(): Promise<boolean> {
   if (!isIndexedDBSupported()) return false;
   try {
     pendingPrecacheQueue.length = 0;
-    attemptedPrecacheKeys.clear();
+    attemptedPrecacheCounts.clear();
     cachedImageSourceUrlMap.clear();
     offlineObjectUrlCache.forEach((url) => {
       try {

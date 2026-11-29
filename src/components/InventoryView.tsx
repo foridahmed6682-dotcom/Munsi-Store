@@ -114,10 +114,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   // Stock In Modal
   const [stockInProduct, setStockInProduct] = useState<Product | null>(null);
   const [stockInQty, setStockInQty] = useState('');
+  const [stockInError, setStockInError] = useState<string | null>(null);
 
   // Add / Edit Product Modal
   const [isAddProductOpen, setIsAddProductOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [confirmDeleteProductId, setConfirmDeleteProductId] = useState<string | null>(null);
   const [newProdName, setNewProdName] = useState('');
   const [newBanglaName, setNewBanglaName] = useState('');
   const [newSku, setNewSku] = useState('');
@@ -207,12 +209,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const handleStockInSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!stockInProduct) return;
-    const delta = parseInt(stockInQty, 10);
+    const delta = Math.round(parseBanglaNumber(stockInQty, NaN));
     if (isNaN(delta) || delta <= 0) {
-      alert('সঠিক পরিমাণের সংখ্যা লিখুন');
+      setStockInError('সঠিক পরিমাণের সংখ্যা লিখুন');
       return;
     }
 
+    setStockInError(null);
     onAdjustStock(stockInProduct.id, delta);
     setStockInProduct(null);
     setStockInQty('');
@@ -220,6 +223,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
   const openAddProductModal = () => {
     setEditingProduct(null);
+    setConfirmDeleteProductId(null);
     setNewProdName('');
     setNewBanglaName('');
     setNewSku('');
@@ -1070,16 +1074,25 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             </div>
 
             <form onSubmit={handleStockInSubmit} className="space-y-3 text-xs">
+              {stockInError && (
+                <div className="p-2.5 bg-rose-50 border border-rose-300 rounded-xl text-rose-800 font-bold text-xs flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>{stockInError}</span>
+                </div>
+              )}
               <div>
                 <label className="font-bold text-neutral-700 block mb-1">
                   নতুন আগত পরিমাণ ({stockInProduct.unit}) *
                 </label>
                 <input
-                  type="number"
+                  type="text"
+                  inputMode="numeric"
                   required
-                  min="1"
                   value={stockInQty}
-                  onChange={(e) => setStockInQty(e.target.value)}
+                  onChange={(e) => {
+                    setStockInQty(e.target.value);
+                    if (stockInError) setStockInError(null);
+                  }}
                   placeholder="যেমন: ২০"
                   className="w-full p-2.5 border border-neutral-300 rounded-xl text-sm font-bold text-neutral-900"
                 />
@@ -1088,7 +1101,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setStockInProduct(null)}
+                  onClick={() => {
+                    setStockInProduct(null);
+                    setStockInError(null);
+                  }}
                   className="px-4 py-2 text-neutral-600 hover:bg-neutral-100 rounded-xl font-semibold"
                 >
                   বাতিল
@@ -1420,22 +1436,41 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center justify-between px-4 sm:px-5 py-3 border-t border-neutral-200 bg-neutral-50 shrink-0">
+              <div className="flex items-center justify-between px-4 sm:px-5 py-3 border-t border-neutral-200 bg-neutral-50 shrink-0 gap-2">
                 {editingProduct && onDeleteProduct ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (window.confirm(`আপনি কি '${editingProduct.banglaName}' পণ্যটি মুছে ফেলতে চান?`)) {
-                        onDeleteProduct(editingProduct.id);
-                        setIsAddProductOpen(false);
-                        setEditingProduct(null);
-                      }
-                    }}
-                    className="px-3 py-2 text-rose-600 hover:bg-rose-50 rounded-xl font-bold text-xs flex items-center gap-1 border border-rose-200 transition-colors"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>পণ্য মুছুন</span>
-                  </button>
+                  confirmDeleteProductId === editingProduct.id ? (
+                    <div className="flex items-center gap-1.5 bg-rose-50 border border-rose-200 rounded-xl px-2.5 py-1.5">
+                      <span className="text-[11px] font-bold text-rose-900">মুছে ফেলবেন?</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onDeleteProduct(editingProduct.id);
+                          setConfirmDeleteProductId(null);
+                          setIsAddProductOpen(false);
+                          setEditingProduct(null);
+                        }}
+                        className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-bold text-[11px] cursor-pointer"
+                      >
+                        হ্যাঁ, মুছুন
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteProductId(null)}
+                        className="px-2 py-1 bg-white hover:bg-neutral-100 text-neutral-600 border border-neutral-200 rounded-lg font-bold text-[11px] cursor-pointer"
+                      >
+                        না
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteProductId(editingProduct.id)}
+                      className="px-3 py-2 text-rose-600 hover:bg-rose-50 rounded-xl font-bold text-xs flex items-center gap-1 border border-rose-200 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>পণ্য মুছুন</span>
+                    </button>
+                  )
                 ) : (
                   <div />
                 )}
@@ -1444,6 +1479,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      setConfirmDeleteProductId(null);
                       setIsAddProductOpen(false);
                       setEditingProduct(null);
                     }}

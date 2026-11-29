@@ -31,6 +31,7 @@ import {
   DueCollectionRecord,
   AuthorizedUserEmail
 } from '../types';
+import { getLocalDateISO } from '../lib/storage';
 import {
   OrderPrintMode,
   PrintOrientation,
@@ -97,15 +98,15 @@ export const AdminPrintCenter: React.FC<AdminPrintCenterProps> = ({
 
   // Date & Delivery Status Filters for Printing
   const [timeFilter, setTimeFilter] = useState<PrintTimeFilter>('ALL');
-  const [customDate, setCustomDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const [customDate, setCustomDate] = useState<string>(() => getLocalDateISO());
   const [statusFilter, setStatusFilter] = useState<PrintOrderStatusFilter>('ALL');
   const [routeFilter, setRouteFilter] = useState<string>('ALL');
 
-  const todayStr = useMemo(() => new Date().toISOString().split('T')[0], []);
+  const todayStr = useMemo(() => getLocalDateISO(), []);
   const yesterdayStr = useMemo(() => {
     const d = new Date();
     d.setDate(d.getDate() - 1);
-    return d.toISOString().split('T')[0];
+    return getLocalDateISO(d);
   }, []);
 
   const switchCategory = (key: PrintCategoryKey) => {
@@ -393,6 +394,7 @@ export const AdminPrintCenter: React.FC<AdminPrintCenterProps> = ({
         printOrdersBatch(found, orderPrintMode, '(সিঙ্গেল মেমো)', {
           orientation: printOrientation,
           paperSize: printPaperSize,
+          products,
         });
         break;
       }
@@ -445,7 +447,7 @@ export const AdminPrintCenter: React.FC<AdminPrintCenterProps> = ({
           orders.filter((o) => selectedIds.has(o.id)),
           overrideMode || orderPrintMode,
           suffix,
-          { orientation: printOrientation, paperSize: printPaperSize }
+          { orientation: printOrientation, paperSize: printPaperSize, products }
         );
         break;
       case 'products':
@@ -503,6 +505,7 @@ export const AdminPrintCenter: React.FC<AdminPrintCenterProps> = ({
         printOrdersBatch(filteredOrders, overrideMode || orderPrintMode, suffix, {
           orientation: printOrientation,
           paperSize: printPaperSize,
+          products,
         });
         break;
       case 'products':
@@ -555,7 +558,7 @@ export const AdminPrintCenter: React.FC<AdminPrintCenterProps> = ({
           filteredOrders,
           'slips',
           `${activeFilterSummaryLabel || '(সকল মেমো স্লিপ)'}`,
-          { orientation: printOrientation, paperSize: printPaperSize }
+          { orientation: printOrientation, paperSize: printPaperSize, products }
         ),
       bulkBtnText: `১-ক্লিকে মেমো স্লিপ প্রিন্ট (${filteredOrders.length})`,
       twoInOneBtnText: `📑 ২ মেমো প্রতি ${printPaperSize} প্রিন্ট (${filteredOrders.length}টি)`,
@@ -564,7 +567,7 @@ export const AdminPrintCenter: React.FC<AdminPrintCenterProps> = ({
           filteredOrders,
           'slips_2in1',
           `${activeFilterSummaryLabel || '(২টি আলাদা দোকান কপি)'}`,
-          { orientation: printOrientation, paperSize: printPaperSize }
+          { orientation: printOrientation, paperSize: printPaperSize, products }
         ),
       secondaryBtnText: `📊 অর্ডার সামারি টেবিল প্রিন্ট (${filteredOrders.length})`,
       onSecondaryPrint: () =>
@@ -572,7 +575,7 @@ export const AdminPrintCenter: React.FC<AdminPrintCenterProps> = ({
           filteredOrders,
           'table',
           `${activeFilterSummaryLabel || '(অর্ডার সামারি)'}`,
-          { orientation: printOrientation, paperSize: printPaperSize }
+          { orientation: printOrientation, paperSize: printPaperSize, products }
         ),
       tertiaryBtnText: `📦 পণ্যের সামারি / লোডিং শীট প্রিন্ট (${filteredOrders.length})`,
       onTertiaryPrint: () =>
@@ -580,7 +583,7 @@ export const AdminPrintCenter: React.FC<AdminPrintCenterProps> = ({
           filteredOrders,
           'product_summary',
           `${activeFilterSummaryLabel || '(পণ্যের সামারি)'}`,
-          { orientation: printOrientation, paperSize: printPaperSize }
+          { orientation: printOrientation, paperSize: printPaperSize, products }
         ),
     },
     {

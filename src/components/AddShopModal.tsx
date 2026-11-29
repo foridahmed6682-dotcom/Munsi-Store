@@ -17,7 +17,7 @@ import {
   ShieldAlert
 } from 'lucide-react';
 import { Shop, Route } from '../types';
-import { normalizeBanglaDigits, parseBanglaNumber } from '../lib/storage';
+import { normalizeBanglaDigits, parseBanglaNumber, getLocalDateISO } from '../lib/storage';
 
 interface AddShopModalProps {
   isOpen: boolean;
@@ -826,7 +826,7 @@ export const AddShopModal: React.FC<AddShopModalProps> = ({
       routeArea: resolvedRoute,
       address: address.trim() || `${resolvedRoute} বাজার সংলগ্ন`,
       category: category,
-      lastVisitDate: editShop?.lastVisitDate || new Date().toISOString().split('T')[0],
+      lastVisitDate: editShop?.lastVisitDate || getLocalDateISO(),
       lat: lat,
       lng: lng,
     };

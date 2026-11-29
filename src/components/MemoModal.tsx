@@ -15,7 +15,7 @@ import {
   Send
 } from 'lucide-react';
 import { Order, OrderItem, Product } from '../types';
-import { getBusinessInfo } from '../lib/storage';
+import { getBusinessInfo, parseBanglaNumber } from '../lib/storage';
 import {
   PrintOrientation,
   PrintPaperSize,
@@ -73,10 +73,12 @@ export const MemoModal: React.FC<MemoModalProps> = ({
   const [editNotes, setEditNotes] = useState('');
   const [editItems, setEditItems] = useState<OrderItem[]>([]);
   const [selectedAddProductId, setSelectedAddProductId] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
 
   useEffect(() => {
     if (order && isOpen) {
       setIsEditing(initialEditMode);
+      setEditError(null);
       setEditShopName(order.shopName || '');
       setEditShopPhone(order.shopPhone || '');
       setEditShopAddress(order.shopAddress || '');
@@ -189,9 +191,10 @@ export const MemoModal: React.FC<MemoModalProps> = ({
 
   const handleRemoveItem = (index: number) => {
     if (editItems.length <= 1) {
-      alert('মেমোতে অন্তত ১টি পণ্য থাকতে হবে।');
+      setEditError('মেমোতে অন্তত ১টি পণ্য থাকতে হবে।');
       return;
     }
+    setEditError(null);
     setEditItems((prev) => prev.filter((_, idx) => idx !== index));
   };
 
@@ -252,7 +255,7 @@ export const MemoModal: React.FC<MemoModalProps> = ({
   const effectiveDeliverableBill = Math.max(0, +(editedNetTotal - existingReturnAmount).toFixed(2));
   const isDeliveredOrder = order.deliveryStatus === 'DELIVERED';
   const parsedEditPaid = isDeliveredOrder
-    ? Math.max(0, Math.min(effectiveDeliverableBill, +(parseFloat(editPaidAmount) || 0).toFixed(2)))
+    ? Math.max(0, Math.min(effectiveDeliverableBill, +(parseBanglaNumber(editPaidAmount, 0) || 0).toFixed(2)))
     : 0;
   const editedDueAmount = isDeliveredOrder
     ? Math.max(0, +(effectiveDeliverableBill - parsedEditPaid).toFixed(2))
@@ -260,13 +263,14 @@ export const MemoModal: React.FC<MemoModalProps> = ({
 
   const handleSaveMemoEdits = () => {
     if (!editShopName.trim()) {
-      alert('দোকান বা ক্রেতার নাম লিখুন');
+      setEditError('দোকান বা ক্রেতার নাম লিখুন');
       return;
     }
     if (editItems.length === 0) {
-      alert('অন্তত ১টি পণ্য যোগ করুন');
+      setEditError('অন্তত ১টি পণ্য যোগ করুন');
       return;
     }
+    setEditError(null);
 
     const nextPaymentMethod = isDeliveredOrder
       ? editedDueAmount === 0
@@ -469,12 +473,28 @@ export const MemoModal: React.FC<MemoModalProps> = ({
               </span>
               <button
                 type="button"
-                onClick={() => setIsEditing(false)}
+                onClick={() => {
+                  setEditError(null);
+                  setIsEditing(false);
+                }}
                 className="text-neutral-600 hover:text-neutral-900 font-bold underline"
               >
                 বাতিল
               </button>
             </div>
+
+            {editError && (
+              <div className="bg-rose-50 border border-rose-300 text-rose-800 rounded-xl px-3 py-2 text-xs font-bold flex items-center justify-between gap-2">
+                <span>{editError}</span>
+                <button
+                  type="button"
+                  onClick={() => setEditError(null)}
+                  className="text-rose-500 hover:text-rose-800 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
 
             {/* Customer / Shop Metadata Edit */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-neutral-50 p-3.5 rounded-xl border border-neutral-200">

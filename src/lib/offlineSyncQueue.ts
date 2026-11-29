@@ -20,6 +20,7 @@ export type OfflineEntityType =
   | 'routes'
   | 'dueCollections'
   | 'dailyExpenses'
+  | 'staffTargets'
   | 'businessInfo';
 
 export interface OfflineAction {
@@ -198,6 +199,7 @@ export function clearAllOfflineQueue(): void {
       'routes',
       'dueCollections',
       'dailyExpenses',
+      'staffTargets',
       'businessInfo',
     ];
     for (const ent of entities) {

@@ -15,7 +15,7 @@ import {
   getKeyValFromIndexedDB,
   isIndexedDBSupported,
 } from './indexedDb';
-import { parseBanglaNumber } from './storage';
+import { parseBanglaNumber, getLocalDateISO } from './storage';
 import * as XLSX from 'xlsx';
 
 export interface FullBackupData {
@@ -422,7 +422,7 @@ export function formatBackupEmailText(
   const totalDue = orders.reduce((sum, o) => sum + (o.dueAmount || 0), 0);
   const lowStockItems = products.filter((p) => p.stock <= p.minStockAlert);
 
-  const subject = `মুন্সী স্টোর - দৈনিক সেলস ও হিসাব ব্যাকআপ (${new Date().toISOString().split('T')[0]})`;
+  const subject = `মুন্সী স্টোর - দৈনিক সেলস ও হিসাব ব্যাকআপ (${getLocalDateISO()})`;
 
   let body = `📊 মুন্সী স্টোর (Munsi Store) - দৈনিক সেলস, অর্ডার ও হিসাব ব্যাকআপ\n`;
   body += `তারিখ: ${todayStr}\n`;
@@ -475,7 +475,7 @@ export async function sendBackupToGmail(
   const { subject, body } = formatBackupEmailText(orders, products, shops);
   const backupObject = generateFullBackupObject(orders, products, shops, categories, routes);
   const jsonString = JSON.stringify(backupObject, null, 2);
-  const today = new Date().toISOString().split('T')[0];
+  const today = getLocalDateISO();
   const fileName = `MunsiStore_Backup_${today}.json`;
 
   // 1. If mobile device supports Web Share API with files, try native share to Gmail
@@ -570,7 +570,7 @@ function createCSVBlob(headers: string[], rows: (string | number)[][]): Blob {
  * Download Orders as Excel-compatible CSV
  */
 export function downloadOrdersCSV(orders: Order[]): void {
-  const today = new Date().toISOString().split('T')[0];
+  const today = getLocalDateISO();
   const headers = [
     'মেমো নং',
     'তারিখ ও সময়',
@@ -616,7 +616,7 @@ export function downloadOrdersCSV(orders: Order[]): void {
  * Download Inventory as Excel-compatible CSV
  */
 export function downloadInventoryCSV(products: Product[]): void {
-  const today = new Date().toISOString().split('T')[0];
+  const today = getLocalDateISO();
   const headers = [
     'এসকেইউ (SKU)',
     'পণ্যের নাম (বাংলা)',
@@ -733,7 +733,7 @@ export function downloadProductTemplateXLSX(): void {
  * Download inventory as native Microsoft Excel (.xlsx) file
  */
 export function downloadInventoryXLSX(products: Product[]): void {
-  const today = new Date().toISOString().split('T')[0];
+  const today = getLocalDateISO();
   const headers = [
     'এসকেইউ (SKU)',
     'পণ্যের নাম (বাংলা)',
@@ -992,7 +992,7 @@ export function parseProductsFromCSV(
  * Download Shops Ledger as Excel-compatible CSV
  */
 export function downloadShopsCSV(shops: Shop[]): void {
-  const today = new Date().toISOString().split('T')[0];
+  const today = getLocalDateISO();
   const headers = [
     'দোকানের আইডি',
     'দোকানের নাম',

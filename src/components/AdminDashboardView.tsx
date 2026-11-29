@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import {
   ShieldCheck,
   LayoutDashboard,
@@ -85,7 +85,8 @@ import {
   getBusinessInfo,
   getUnitPackSizeDefaults,
   saveUnitPackSizeDefaults,
-  DEFAULT_UNIT_PACK_SIZES
+  DEFAULT_UNIT_PACK_SIZES,
+  getLocalDateISO
 } from '../lib/storage';
 import { uploadImageToCloudStorage, isCloudStorageUrl } from '../lib/cloudStorage';
 import { getIndexedDBStats, clearAllIndexedDBData } from '../lib/indexedDb';
@@ -309,10 +310,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const filteredDueCollections = useMemo(() => {
     const q = dueSearchQuery.trim().toLowerCase();
     const now = new Date();
-    const todayStr = now.toISOString().split('T')[0];
+    const todayStr = getLocalDateISO(now);
     const yesterday = new Date(now);
     yesterday.setDate(yesterday.getDate() - 1);
-    const yesterdayStr = yesterday.toISOString().split('T')[0];
+    const yesterdayStr = getLocalDateISO(yesterday);
     const sevenDaysAgo = new Date(now);
     sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
     const monthStartStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
@@ -519,10 +520,17 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   }, [routes, shops]);
 
   const [feedback, setFeedback] = useState<{ text: string; type: 'success' | 'info' | 'error' } | null>(null);
+  const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showToast = useCallback((text: string, type: 'success' | 'info' | 'error' = 'success') => {
+    if (feedbackTimerRef.current) {
+      clearTimeout(feedbackTimerRef.current);
+    }
     setFeedback({ text, type });
-    setTimeout(() => setFeedback(null), 3500);
+    feedbackTimerRef.current = setTimeout(() => {
+      setFeedback(null);
+      feedbackTimerRef.current = null;
+    }, 3500);
   }, []);
 
   // Users from Firebase
@@ -727,7 +735,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
   const handleAddCustomPackSizeUnit = () => {
     const unitName = newCustomUnitName.trim();
-    const count = parseInt(newCustomUnitPieces.trim(), 10);
+    const count = Math.round(parseBanglaNumber(newCustomUnitPieces, NaN));
     if (!unitName) {
       showToast('এককের নাম লিখুন', 'error');
       return;
@@ -763,6 +771,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     estimatedUsageMB?: number;
   }>({ supported: true, totalRecords: 0 });
   const [isClearingIDBSettings, setIsClearingIDBSettings] = useState(false);
+  const [confirmRefreshIDB, setConfirmRefreshIDB] = useState(false);
 
   const refreshIDBSettingsStats = useCallback(() => {
     getIndexedDBStats().then(setIdbSettingsStats).catch(() => {});
@@ -775,9 +784,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   }, [subTab, refreshIDBSettingsStats, products.length, shops.length, orders.length]);
 
   const handle1ClickRefreshIDBCache = async () => {
-    if (!window.confirm('আপনি কি নিশ্চিত যে ব্রাউজারের IndexedDB ক্যাশ রিফ্রেশ করতে চান? (এটি ক্লাউডের কোনো তথ্য মুছবে না, শুধুমাত্র ব্রাউজার অফলাইন ক্যাশ ক্লিন ও রি-সিঙ্ক করবে)')) {
-      return;
-    }
+    setConfirmRefreshIDB(false);
     setIsClearingIDBSettings(true);
     try {
       await clearAllIndexedDBData();
@@ -805,7 +812,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     shopVisitTarget: string;
   } | null>(null);
 
-  const todayIsoDate = useMemo(() => new Date().toISOString().split('T')[0], []);
+  const todayIsoDate = useMemo(() => getLocalDateISO(), []);
   const currentYearMonth = useMemo(() => todayIsoDate.slice(0, 7), [todayIsoDate]);
 
   // Tool #6: Real-time Profit & Margin Calculation
@@ -1328,7 +1335,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const handleStockInSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!stockInProduct) return;
-    const delta = parseInt(stockInDelta, 10);
+    const delta = Math.round(parseBanglaNumber(stockInDelta, NaN));
     if (isNaN(delta) || delta <= 0) {
       showToast('সঠিক পজিটিভ সংখ্যা লিখুন', 'error');
       return;
@@ -4041,16 +4048,36 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     </p>
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={isClearingIDBSettings}
-                    onClick={handle1ClickRefreshIDBCache}
-                    className="px-3.5 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 disabled:opacity-50 text-indigo-900 font-bold text-xs flex items-center gap-1.5 cursor-pointer transition-colors border border-indigo-200 active:scale-95"
-                    title="ব্রাউজারের IndexedDB ক্যাশ রিফ্রেশ করুন"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${isClearingIDBSettings ? 'animate-spin' : ''}`} />
-                    <span>{isClearingIDBSettings ? 'রিফ্রেশ হচ্ছে...' : '১-ক্লিকে ক্যাশ রিফ্রেশ করুন'}</span>
-                  </button>
+                  {confirmRefreshIDB ? (
+                    <div className="flex items-center gap-1.5 bg-indigo-50 border border-indigo-200 rounded-xl px-2.5 py-1">
+                      <span className="text-[11px] font-bold text-indigo-950">ক্যাশ রিফ্রেশ করবেন?</span>
+                      <button
+                        type="button"
+                        onClick={handle1ClickRefreshIDBCache}
+                        className="px-2.5 py-1 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white font-bold text-[11px] cursor-pointer"
+                      >
+                        নিশ্চিত করুন
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRefreshIDB(false)}
+                        className="px-2 py-1 rounded-lg bg-white hover:bg-neutral-100 text-neutral-600 border border-neutral-200 font-bold text-[11px] cursor-pointer"
+                      >
+                        বাতিল
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isClearingIDBSettings}
+                      onClick={() => setConfirmRefreshIDB(true)}
+                      className="px-3.5 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 disabled:opacity-50 text-indigo-900 font-bold text-xs flex items-center gap-1.5 cursor-pointer transition-colors border border-indigo-200 active:scale-95"
+                      title="ব্রাউজারের IndexedDB ক্যাশ রিফ্রেশ করুন"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isClearingIDBSettings ? 'animate-spin' : ''}`} />
+                      <span>{isClearingIDBSettings ? 'রিফ্রেশ হচ্ছে...' : '১-ক্লিকে ক্যাশ রিফ্রেশ করুন'}</span>
+                    </button>
+                  )}
                 </div>
 
                 <div className="p-4 bg-indigo-50/50 rounded-2xl border border-indigo-200 grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -4254,7 +4281,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         const totalDueCollectedAll = (dueCollections || []).reduce((sum, c) => sum + (Number(c?.amount) || 0), 0);
         const cashTotal = (dueCollections || []).filter((c) => c && c.paymentMethod === 'CASH').reduce((sum, c) => sum + (Number(c?.amount) || 0), 0);
         const digitalTotal = (dueCollections || []).filter((c) => c && c.paymentMethod !== 'CASH').reduce((sum, c) => sum + (Number(c?.amount) || 0), 0);
-        const todayStr = new Date().toISOString().split('T')[0];
+        const todayStr = getLocalDateISO();
         const todayTotal = (dueCollections || []).filter((c) => c && c.date && String(c.date).startsWith(todayStr)).reduce((sum, c) => sum + (Number(c?.amount) || 0), 0);
 
         // Shop Dues calculations

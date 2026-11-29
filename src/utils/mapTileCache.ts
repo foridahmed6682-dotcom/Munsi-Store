@@ -35,7 +35,7 @@ export function createCachedTileLayer(
 
       const url = this.getTileUrl(coords);
 
-      const handleImageLoad = (src: string, isObjectUrl = false) => {
+      const handleImageLoad = (src: string, isObjectUrl = false, isFallbackAttempt = false) => {
         tile.onload = () => {
           if (isObjectUrl) {
             URL.revokeObjectURL(src);
@@ -46,14 +46,14 @@ export function createCachedTileLayer(
           if (isObjectUrl) {
             URL.revokeObjectURL(src);
           }
-          if (fallbackUrl && src !== fallbackUrl) {
+          if (fallbackUrl && !isFallbackAttempt) {
             const sub = ['a', 'b', 'c'][Math.abs(coords.x + coords.y) % 3];
             const fb = fallbackUrl
               .replace('{z}', String(coords.z))
               .replace('{x}', String(coords.x))
               .replace('{y}', String(coords.y))
               .replace('{s}', sub);
-            handleImageLoad(fb, false);
+            handleImageLoad(fb, false, true);
           } else {
             done(new Error('Tile load error'), tile);
           }
@@ -106,7 +106,7 @@ export function createCachedTileLayer(
                     .replace('{x}', String(coords.x))
                     .replace('{y}', String(coords.y))
                     .replace('{s}', sub);
-                  handleImageLoad(fb, false);
+                  handleImageLoad(fb, false, true);
                 } else {
                   handleImageLoad(url, false);
                 }

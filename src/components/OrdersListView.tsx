@@ -33,7 +33,7 @@ import {
   Copy
 } from 'lucide-react';
 import { Order, Shop, PaymentMethod, DueCollectionRecord, DailyExpenseRecord, Product, Supplier, ReturnedOrderItem } from '../types';
-import { getBusinessInfo, getProducts } from '../lib/storage';
+import { getBusinessInfo, getProducts, parseBanglaNumber, getLocalDateISO } from '../lib/storage';
 import {
   OrderPrintMode,
   PrintOrientation,
@@ -288,7 +288,7 @@ export const OrdersListView: React.FC<OrdersListViewProps> = ({
 
   // Tool #3: Daily Cash Closing & Expense Ledger Modal State
   const [isCashClosingOpen, setIsCashClosingOpen] = useState(false);
-  const [cashClosingDate, setCashClosingDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const [cashClosingDate, setCashClosingDate] = useState<string>(() => getLocalDateISO());
   const [expCategory, setExpCategory] = useState<DailyExpenseRecord['category']>('ভ্যান/গাড়ি ভাড়া');
   const [expAmount, setExpAmount] = useState<string>('');
   const [expNote, setExpNote] = useState<string>('');
@@ -308,10 +308,12 @@ export const OrdersListView: React.FC<OrdersListViewProps> = ({
     }
     setSettleReturnedItems(initialRet);
 
+    const existingPayable = Math.max(0, order.netTotal - (order.returnAmount || 0));
+
     if (order.deliveryStatus === 'DELIVERED') {
       if (order.dueAmount === 0) {
         setSettleType('FULL_CASH');
-        setSettlePaidInput(order.netTotal.toString());
+        setSettlePaidInput(existingPayable.toString());
       } else if (order.paidAmount === 0) {
         setSettleType('FULL_DUE');
         setSettlePaidInput('0');
@@ -322,17 +324,17 @@ export const OrdersListView: React.FC<OrdersListViewProps> = ({
       setSettleMethod(order.paymentMethod === 'DUE' || order.paymentMethod === 'PARTIAL' ? 'CASH' : order.paymentMethod);
     } else {
       setSettleType('FULL_CASH');
-      setSettlePaidInput(order.netTotal.toString());
+      setSettlePaidInput(existingPayable.toString());
       setSettleMethod('CASH');
     }
     setSettleNotes(order.notes || '');
   };
 
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getLocalDateISO();
   const yesterdayStr = useMemo(() => {
     const d = new Date();
     d.setDate(d.getDate() - 1);
-    return d.toISOString().split('T')[0];
+    return getLocalDateISO(d);
   }, []);
 
   const totalPendingOrdersCount = useMemo(() => {
@@ -544,9 +546,7 @@ export const OrdersListView: React.FC<OrdersListViewProps> = ({
 
   // Tool #3: Daily Cash Closing & Expense Summary for cashClosingDate
   const cashClosingSummary = useMemo(() => {
-    const dayOrders = orders.filter(
-      (o) => o.orderDate.startsWith(cashClosingDate) || (o.deliveryStatus === 'DELIVERED' && o.orderDate.startsWith(cashClosingDate))
-    );
+    const dayOrders = orders.filter((o) => o.orderDate.startsWith(cashClosingDate));
     const deliveredDayOrders = dayOrders.filter((o) => o.deliveryStatus === 'DELIVERED');
 
     let orderCashReceived = 0;
@@ -1491,11 +1491,10 @@ export const OrdersListView: React.FC<OrdersListViewProps> = ({
           settlingOrder.deliveryStatus === 'DELIVERED' ? settlingOrder.dueAmount || 0 : 0;
         const baseShopDue = Math.max(0, (matchedShop?.previousDue || 0) - prevOrderDueApplied);
 
-        const prevReturnApplied = settlingOrder.returnAmount || 0;
-        const originalOrderGross = settlingOrder.netTotal + prevReturnApplied;
+        const originalOrderGross = settlingOrder.netTotal;
         const returnDeduction = Math.min(
           originalOrderGross,
-          Math.max(0, Number(settleReturnAmountInput) || 0)
+          Math.max(0, parseBanglaNumber(settleReturnAmountInput, 0))
         );
         const effectiveNetTotal = Math.max(0, originalOrderGross - returnDeduction);
 
@@ -1504,7 +1503,7 @@ export const OrdersListView: React.FC<OrdersListViewProps> = ({
             ? effectiveNetTotal
             : settleType === 'FULL_DUE'
             ? 0
-            : Math.min(effectiveNetTotal, Math.max(0, Number(settlePaidInput) || 0));
+            : Math.min(effectiveNetTotal, Math.max(0, parseBanglaNumber(settlePaidInput, 0)));
 
         const calculatedDue = Math.max(0, effectiveNetTotal - calculatedPaid);
         const finalMethod: PaymentMethod =
@@ -2420,7 +2419,7 @@ export const OrdersListView: React.FC<OrdersListViewProps> = ({
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      const amt = parseFloat(expAmount);
+                      const amt = parseBanglaNumber(expAmount, NaN);
                       if (isNaN(amt) || amt <= 0) return;
                       onAddDailyExpense({
                         date: cashClosingDate,

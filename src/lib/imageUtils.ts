@@ -290,37 +290,78 @@ export function dataUrlToBlob(dataUrl: string): Blob | null {
  */
 export async function urlToBlob(url: string): Promise<Blob | null> {
   if (!url || typeof url !== 'string') return null;
-  if (url.startsWith('blob:')) return null;
-  if (url.startsWith('data:')) {
-    return dataUrlToBlob(url);
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.startsWith('blob:')) return null;
+  if (trimmed.startsWith('data:')) {
+    return dataUrlToBlob(trimmed);
   }
+
+  const validateImageBlob = (blob: Blob | null | undefined): Blob | null => {
+    if (!blob || blob.size <= 40) return null;
+    if (!blob.type || blob.type.startsWith('image/') || blob.type === 'application/octet-stream') {
+      return blob;
+    }
+    return null;
+  };
+
+  // 1. Check CacheStorage if SW/browser already cached it
   try {
-    const isSameOrigin =
-      url.startsWith('/') ||
-      (typeof window !== 'undefined' && url.startsWith(window.location.origin));
-    const res = await fetch(
-      url,
-      isSameOrigin
-        ? { cache: 'default' }
-        : { mode: 'cors', cache: 'no-cache' }
-    );
-    if (res.ok) {
-      const headerType = (res.headers.get('content-type') || '').toLowerCase();
-      if (headerType.includes('text/html') || headerType.includes('application/json')) {
-        return null;
-      }
-      const blob = await res.blob();
-      if (
-        blob &&
-        blob.size > 40 &&
-        (!blob.type || blob.type.startsWith('image/') || blob.type === 'application/octet-stream')
-      ) {
-        return blob;
+    if (typeof window !== 'undefined' && 'caches' in window) {
+      const cachedRes = await caches.match(trimmed);
+      if (cachedRes && cachedRes.ok) {
+        const cachedType = (cachedRes.headers.get('content-type') || '').toLowerCase();
+        if (!cachedType.includes('text/html') && !cachedType.includes('application/json')) {
+          const cachedBlob = validateImageBlob(await cachedRes.blob());
+          if (cachedBlob) return cachedBlob;
+        }
       }
     }
   } catch {
-    // ignore fetch error
+    // ignore cache read errors
   }
+
+  const isSameOrigin =
+    trimmed.startsWith('/') ||
+    (typeof window !== 'undefined' && trimmed.startsWith(window.location.origin));
+
+  // 2. Direct fetch (same-origin or CORS-enabled host)
+  try {
+    const res = await fetch(
+      trimmed,
+      isSameOrigin ? { cache: 'default' } : { mode: 'cors', cache: 'no-cache' }
+    );
+    if (res.ok) {
+      const headerType = (res.headers.get('content-type') || '').toLowerCase();
+      if (!headerType.includes('text/html') && !headerType.includes('application/json')) {
+        const validBlob = validateImageBlob(await res.blob());
+        if (validBlob) return validBlob;
+      }
+    }
+  } catch {
+    // fall through to server proxy for cross-origin hosts lacking CORS headers
+  }
+
+  // 3. Server image proxy fallback for external URLs blocked by CORS
+  if (
+    !isSameOrigin &&
+    (trimmed.startsWith('http://') || trimmed.startsWith('https://')) &&
+    (typeof navigator === 'undefined' || navigator.onLine)
+  ) {
+    try {
+      const proxyRes = await fetch(`/api/proxy-image?url=${encodeURIComponent(trimmed)}`, {
+        cache: 'no-cache',
+      });
+      if (proxyRes.ok) {
+        const proxyType = (proxyRes.headers.get('content-type') || '').toLowerCase();
+        if (!proxyType.includes('text/html') && !proxyType.includes('application/json')) {
+          const proxyBlob = validateImageBlob(await proxyRes.blob());
+          if (proxyBlob) return proxyBlob;
+        }
+      }
+    } catch {
+      // ignore proxy failure
+    }
+  }
+
   return null;
 }
-

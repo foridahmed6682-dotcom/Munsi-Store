@@ -26,7 +26,7 @@ import {
   DeliveryZone,
   PromoCoupon
 } from '../types';
-import { DEFAULT_BUSINESS_INFO, saveBusinessInfoLocal, saveOrder } from '../lib/storage';
+import { DEFAULT_BUSINESS_INFO, saveBusinessInfoLocal, saveOrder, parseBanglaNumber } from '../lib/storage';
 import { saveBusinessInfoToCloud, saveOrderToCloud } from '../lib/firebase';
 import { processImageFile } from '../lib/imageUtils';
 import { DeletePermissionRequest } from './DeleteConfirmModal';
@@ -160,11 +160,15 @@ export const AdminSodaiStorefrontManager: React.FC<AdminSodaiStorefrontManagerPr
   // Add Zone
   const handleAddZone = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!zoneName.trim()) return;
+    if (!zoneName.trim()) {
+      onShowToast('ডেলিভারি জোনের নাম লিখুন', 'error');
+      return;
+    }
+    const parsedFee = Math.round(parseBanglaNumber(zoneFee, 0));
     const newZone: DeliveryZone = {
       id: `z-${Date.now()}`,
       name: zoneName.trim(),
-      fee: Math.max(0, parseInt(zoneFee, 10) || 0),
+      fee: Math.max(0, isNaN(parsedFee) ? 0 : parsedFee),
     };
     const updated: BusinessInfo = {
       ...bizInfo,
@@ -178,13 +182,18 @@ export const AdminSodaiStorefrontManager: React.FC<AdminSodaiStorefrontManagerPr
   // Add Coupon
   const handleAddCoupon = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!couponCode.trim()) return;
+    if (!couponCode.trim()) {
+      onShowToast('কুপন কোড লিখুন', 'error');
+      return;
+    }
+    const parsedVal = Math.round(parseBanglaNumber(couponVal, 10));
+    const parsedMin = Math.round(parseBanglaNumber(couponMin, 0));
     const newCp: PromoCoupon = {
       id: `cp-${Date.now()}`,
       code: couponCode.trim().toUpperCase(),
       discountType: couponType,
-      value: Math.max(1, parseInt(couponVal, 10) || 10),
-      minOrder: Math.max(0, parseInt(couponMin, 10) || 0),
+      value: Math.max(1, isNaN(parsedVal) ? 10 : parsedVal),
+      minOrder: Math.max(0, isNaN(parsedMin) ? 0 : parsedMin),
       isActive: true,
     };
     const updated: BusinessInfo = {

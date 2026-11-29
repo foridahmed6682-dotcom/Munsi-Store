@@ -39,9 +39,10 @@ export const OfflineProductImage: React.FC<OfflineProductImageProps> = ({
   const [isOnline, setIsOnline] = useState<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
-  const [idbBlobUrl, setIdbBlobUrl] = useState<string>(() =>
-    (productId ? getCachedOfflineObjectUrl(productId) : undefined) || product?._offlineBlobUrl || ''
-  );
+  const initialCachedBlob =
+    (productId ? getCachedOfflineObjectUrl(productId) : undefined) || product?._offlineBlobUrl || '';
+  const [idbBlobUrl, setIdbBlobUrl] = useState<string>(initialCachedBlob);
+  const [idbChecked, setIdbChecked] = useState<boolean>(Boolean(initialCachedBlob || !productId));
   const [failedSrcs, setFailedSrcs] = useState<string[]>([]);
   const lastKeyRef = useRef<string>(`${productId}::${rawUrl}`);
   const recoveredBlobOnceRef = useRef<boolean>(false);
@@ -71,8 +72,10 @@ export const OfflineProductImage: React.FC<OfflineProductImageProps> = ({
       lastKeyRef.current = nextKey;
       setFailedSrcs([]);
       recoveredBlobOnceRef.current = false;
+      const latestMem = (productId ? getCachedOfflineObjectUrl(productId) : undefined) || product?._offlineBlobUrl || '';
+      setIdbChecked(Boolean(latestMem || !productId));
     }
-  }, [productId, rawUrl]);
+  }, [productId, rawUrl, product?._offlineBlobUrl]);
 
   // Hydrate from in-memory cache or IndexedDB, and proactively cache visible product if online
   useEffect(() => {
@@ -81,26 +84,34 @@ export const OfflineProductImage: React.FC<OfflineProductImageProps> = ({
       (productId ? getCachedOfflineObjectUrl(productId) : undefined) || product?._offlineBlobUrl || '';
     if (memUrl && !failedSrcs.includes(memUrl)) {
       setIdbBlobUrl(memUrl);
+      setIdbChecked(true);
     }
 
     if (productId) {
-      getProductImageFromIndexedDB(productId).then((url) => {
-        if (!active) return;
-        if (url) {
-          setIdbBlobUrl(url);
-          setFailedSrcs((prev) => prev.filter((s) => s !== url));
-        } else if (isOnline && rawUrl) {
-          // Proactively cache visible image in IndexedDB right away
-          saveProductImageToIndexedDB(productId, rawUrl).then((ok) => {
-            if (!active || !ok) return;
-            const latest = getCachedOfflineObjectUrl(productId);
-            if (latest) {
-              setIdbBlobUrl(latest);
-              setFailedSrcs((prev) => prev.filter((s) => s !== latest));
-            }
-          });
-        }
-      });
+      getProductImageFromIndexedDB(productId)
+        .then((url) => {
+          if (!active) return;
+          setIdbChecked(true);
+          if (url) {
+            setIdbBlobUrl(url);
+            setFailedSrcs((prev) => prev.filter((s) => s !== url));
+          } else if (isOnline && rawUrl) {
+            // Proactively cache visible image in IndexedDB right away
+            saveProductImageToIndexedDB(productId, rawUrl).then((ok) => {
+              if (!active || !ok) return;
+              const latest = getCachedOfflineObjectUrl(productId);
+              if (latest) {
+                setIdbBlobUrl(latest);
+                setFailedSrcs((prev) => prev.filter((s) => s !== latest));
+              }
+            });
+          }
+        })
+        .catch(() => {
+          if (active) setIdbChecked(true);
+        });
+    } else {
+      setIdbChecked(true);
     }
 
     return () => {
@@ -116,6 +127,7 @@ export const OfflineProductImage: React.FC<OfflineProductImageProps> = ({
       if (latest) {
         recoveredBlobOnceRef.current = false;
         setIdbBlobUrl(latest);
+        setIdbChecked(true);
         setFailedSrcs((prev) => prev.filter((s) => s !== latest));
       }
     });
@@ -131,14 +143,14 @@ export const OfflineProductImage: React.FC<OfflineProductImageProps> = ({
   const sourceChangedWhileOnline =
     Boolean(isOnline && rawUrl && cachedSource && cachedSource !== rawUrl);
 
-  // Blob-first strategy: use local binary Blob whenever valid, fall back to rawUrl if online
+  // Blob-first strategy: use local binary Blob whenever valid; only try rawUrl once IndexedDB lookup has finished while online
   const candidates: string[] = [];
-  if (sourceChangedWhileOnline) {
+  if (sourceChangedWhileOnline && idbChecked) {
     if (rawUrl) candidates.push(rawUrl);
     if (candidateBlob) candidates.push(candidateBlob);
   } else {
     if (candidateBlob) candidates.push(candidateBlob);
-    if (isOnline && rawUrl) candidates.push(rawUrl);
+    if (isOnline && idbChecked && rawUrl) candidates.push(rawUrl);
   }
 
   const activeSrc = candidates.find((src) => src && !failedSrcs.includes(src)) || '';

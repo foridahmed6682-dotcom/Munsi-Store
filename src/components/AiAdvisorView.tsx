@@ -15,6 +15,7 @@ import {
   DollarSign
 } from 'lucide-react';
 import { Product, Shop, Order } from '../types';
+import { getLocalDateISO } from '../lib/storage';
 
 interface AiAdvisorViewProps {
   products: Product[];
@@ -76,7 +77,7 @@ export const AiAdvisorView: React.FC<AiAdvisorViewProps> = ({
     // Business context snapshot
     const totalDues = shops.reduce((sum, s) => sum + s.previousDue, 0);
     const lowStock = products.filter((p) => p.stock <= p.minStockAlert);
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getLocalDateISO();
     const todayOrders = orders.filter((o) => o.orderDate.startsWith(todayStr));
 
     const contextData = {

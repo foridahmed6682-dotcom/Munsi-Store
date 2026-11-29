@@ -12,7 +12,7 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { AppUser, UserRole, UserProfile } from '../types';
-import { fetchAllUsers, updateUserRoleAndRoute } from '../lib/firebase';
+import { fetchAllUsers, updateUserRoleAndRoute, isMainSuperAdmin } from '../lib/firebase';
 
 interface RoleManagementViewProps {
   currentUser: UserProfile | null;
@@ -42,7 +42,7 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
   const [updatingUid, setUpdatingUid] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
-  const isAdmin = currentUser?.role === 'admin' || currentUser?.email?.toLowerCase().trim() === 'foridahmed6682@gmail.com';
+  const isAdmin = currentUser?.role === 'admin' || isMainSuperAdmin(currentUser?.email);
 
   const loadUsers = async () => {
     try {

@@ -39,6 +39,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { Shop, PaymentMethod, Route } from '../types';
+import { parseBanglaNumber } from '../lib/storage';
 import {
   createCachedTileLayer,
   getCachedTileCount,
@@ -263,6 +264,21 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
   const [isDueModalOpen, setIsDueModalOpen] = useState<boolean>(false);
   const [dueAmount, setDueAmount] = useState<string>('');
   const [dueMethod, setDueMethod] = useState<PaymentMethod>('CASH');
+  const [dueError, setDueError] = useState<string | null>(null);
+
+  // Refs for fresh state inside asynchronous GPS callbacks & timers
+  const autoFollowRef = useRef<boolean>(autoFollow);
+  autoFollowRef.current = autoFollow;
+  const selectedShopRef = useRef<Shop | null>(selectedShop);
+  selectedShopRef.current = selectedShop;
+  const isTurnByTurnActiveRef = useRef<boolean>(isTurnByTurnActive);
+  isTurnByTurnActiveRef.current = isTurnByTurnActive;
+  const turnStepsRef = useRef<NavigationTurnStep[]>(turnSteps);
+  turnStepsRef.current = turnSteps;
+  const currentStepIndexRef = useRef<number>(currentStepIndex);
+  currentStepIndexRef.current = currentStepIndex;
+  const isVoiceMutedRef = useRef<boolean>(isVoiceMuted);
+  isVoiceMutedRef.current = isVoiceMuted;
 
   // Filter routes
   const routes = useMemo(() => {
@@ -581,7 +597,7 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
           userMarkerRef.current = marker;
         }
 
-        if (shouldCenter || (autoFollow && selectedShop)) {
+        if (shouldCenter || (autoFollowRef.current && selectedShopRef.current)) {
           map.panTo([latitude, longitude], { animate: true });
         }
       } catch (err) {
@@ -598,8 +614,9 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
     }
 
     // Auto-update live distance and direction polyline if a shop is currently active!
-    if (selectedShop) {
-      const [sLat, sLng] = getShopCoordinates(selectedShop, 0);
+    const currentSelectedShop = selectedShopRef.current;
+    if (currentSelectedShop) {
+      const [sLat, sLng] = getShopCoordinates(currentSelectedShop, 0);
       const distKm = calculateDistanceKm(latitude, longitude, sLat, sLng);
       const meters = Math.round(distKm * 1000);
       setLiveDistanceMeters(meters);
@@ -610,17 +627,19 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
       setLiveHeadingDeg(bearing);
 
       // Turn-by-Turn Maneuver Step Progress & Speech Guidance
-      if (isTurnByTurnActive && turnSteps.length > 0) {
-        const activeStep = turnSteps[currentStepIndex];
+      const activeSteps = turnStepsRef.current;
+      const activeStepIdx = currentStepIndexRef.current;
+      if (isTurnByTurnActiveRef.current && activeSteps.length > 0) {
+        const activeStep = activeSteps[activeStepIdx];
         if (activeStep) {
           const stepDistM = Math.round(
             calculateDistanceKm(latitude, longitude, activeStep.lat, activeStep.lng) * 1000
           );
-          if (stepDistM <= 40 && currentStepIndex < turnSteps.length - 1) {
-            const nextIdx = currentStepIndex + 1;
+          if (stepDistM <= 40 && activeStepIdx < activeSteps.length - 1) {
+            const nextIdx = activeStepIdx + 1;
             setCurrentStepIndex(nextIdx);
             playTurnChime();
-            speakInstruction(turnSteps[nextIdx].instruction, isVoiceMuted);
+            speakInstruction(activeSteps[nextIdx].instruction, isVoiceMutedRef.current);
           }
         }
       }
@@ -629,14 +648,14 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
       if (meters <= 35 && !hasAnnouncedArrivalRef.current) {
         hasAnnouncedArrivalRef.current = true;
         playTurnChime();
-        speakInstruction(`অভিনন্দন! আপনি ${selectedShop.name}-এ পৌঁছে গেছেন।`, isVoiceMuted);
+        speakInstruction(`অভিনন্দন! আপনি ${currentSelectedShop.name}-এ পৌঁছে গেছেন।`, isVoiceMutedRef.current);
       }
 
       // Smoothly update live polyline from device's live location to destination
       if (routePolylineRef.current && mapInstanceRef.current) {
         try {
           if (routeCoordinatesRef.current && routeCoordinatesRef.current.length > 1) {
-            const upcoming = routeCoordinatesRef.current.slice(Math.max(0, currentStepIndex));
+            const upcoming = routeCoordinatesRef.current.slice(Math.max(0, activeStepIdx));
             routePolylineRef.current.setLatLngs([[latitude, longitude], ...upcoming]);
           } else {
             routePolylineRef.current.setLatLngs([
@@ -773,8 +792,9 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
 
   // High Accuracy Shop GPS Position Updater with fallback
   const handleUpdateShopGPS = (shopId: string) => {
+    setLocationError(null);
     if (!navigator.geolocation) {
-      alert('আপনার ডিভাইসে জিপিএস সাপোর্ট নেই');
+      setLocationError('আপনার ডিভাইসে জিপিএস সাপোর্ট নেই');
       return;
     }
 
@@ -815,7 +835,7 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
             } else if (err.code === 3) {
               msg = 'জিপিএস রিকোয়েস্ট টাইমআউট হয়েছে।';
             }
-            alert(msg);
+            setLocationError(msg);
           },
           { enableHighAccuracy: false, timeout: 8000, maximumAge: 300000 }
         );
@@ -1102,11 +1122,12 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
   const handleDueSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedShop) return;
-    const amount = parseFloat(dueAmount);
+    const amount = parseBanglaNumber(dueAmount, NaN);
     if (isNaN(amount) || amount <= 0) {
-      alert('সঠিক টাকার অংক লিখুন');
+      setDueError('সঠিক টাকার অংক লিখুন');
       return;
     }
+    setDueError(null);
     onRecordDuePayment(selectedShop.id, amount, dueMethod);
     setIsDueModalOpen(false);
     setDueAmount('');
@@ -1788,15 +1809,24 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
             </p>
 
             <form onSubmit={handleDueSubmit} className="mt-4 space-y-3">
+              {dueError && (
+                <div className="p-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold">
+                  {dueError}
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-bold text-neutral-700 mb-1">
                   আদায়কৃত টাকার পরিমাণ (৳)
                 </label>
                 <input
-                  type="number"
+                  type="text"
+                  inputMode="decimal"
                   required
                   value={dueAmount}
-                  onChange={(e) => setDueAmount(e.target.value)}
+                  onChange={(e) => {
+                    setDueAmount(e.target.value);
+                    if (dueError) setDueError(null);
+                  }}
                   placeholder="যেমন: ২০০০"
                   className="w-full text-base font-black px-3 py-2 border border-neutral-300 rounded-xl focus:ring-2 focus:ring-emerald-600"
                 />

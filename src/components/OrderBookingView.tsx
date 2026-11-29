@@ -24,7 +24,7 @@ import {
 import { Product, Shop, OrderItem, PaymentMethod, Route, Order, ReturnedOrderItem } from '../types';
 import { AddShopModal } from './AddShopModal';
 import { OfflineProductImage } from './OfflineProductImage';
-import { getBusinessInfo } from '../lib/storage';
+import { getBusinessInfo, parseBanglaNumber } from '../lib/storage';
 import { ProductImageLightboxModal } from './ProductImageLightboxModal';
 
 interface OrderBookingViewProps {
@@ -167,6 +167,19 @@ export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
   const [isCartDrawerOpen, setIsCartDrawerOpen] = useState(false);
   const [lastBookedOrder, setLastBookedOrder] = useState<any | null>(null);
   const [lightboxProduct, setLightboxProduct] = useState<Product | null>(null);
+  const [bookingFeedback, setBookingFeedback] = useState<string | null>(null);
+  const bookingFeedbackTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showBookingError = (msg: string) => {
+    if (bookingFeedbackTimerRef.current) {
+      clearTimeout(bookingFeedbackTimerRef.current);
+    }
+    setBookingFeedback(msg);
+    bookingFeedbackTimerRef.current = setTimeout(() => {
+      setBookingFeedback(null);
+      bookingFeedbackTimerRef.current = null;
+    }, 4000);
+  };
 
   const handleOneClickWhatsAppLastOrder = (ord: any) => {
     if (!ord) return;
@@ -741,7 +754,7 @@ export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
         return copy;
       }
       if (delta > 0 && nextQty > maxStock) {
-        alert(`দুঃখিত! এই পণ্যের সর্বোচ্চ স্টক মাত্র ${maxStock} ${curUnit}`);
+        showBookingError(`দুঃখিত! এই পণ্যের সর্বোচ্চ স্টক মাত্র ${maxStock} ${curUnit}`);
         return prev;
       }
       return {
@@ -756,7 +769,7 @@ export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
   };
 
   const handleSetExactQuantity = (productId: string, val: string) => {
-    const num = parseInt(val, 10);
+    const num = Math.round(parseBanglaNumber(val, NaN));
     const prod = products.find((p) => p.id === productId);
     if (!prod) {
       if (isNaN(num) || num <= 0) {
@@ -787,7 +800,7 @@ export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
 
     const clamped = Math.min(num, maxStock);
     if (num > maxStock) {
-      alert(`সর্বোচ্চ স্টক মাত্র ${maxStock} ${curUnit}`);
+      showBookingError(`সর্বোচ্চ স্টক মাত্র ${maxStock} ${curUnit}`);
     }
     setCart((prev) => ({
       ...prev,
@@ -803,7 +816,7 @@ export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
   };
 
   const handleUpdatePrice = (productId: string, newPrice: string) => {
-    const price = parseFloat(newPrice);
+    const price = parseBanglaNumber(newPrice, NaN);
     if (isNaN(price) || price < 0) return;
 
     setCart((prev) => {
@@ -823,11 +836,11 @@ export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
 
   const handleSubmitOrder = () => {
     if (!selectedShop) {
-      alert('দয়া করে প্রথমে একটি দোকান সিলেক্ট করুন');
+      showBookingError('দয়া করে প্রথমে একটি দোকান সিলেক্ট করুন');
       return;
     }
     if (cartItems.length === 0) {
-      alert('অর্ডার কার্টে অন্তত একটি পণ্য যোগ করুন');
+      showBookingError('অর্ডার কার্টে অন্তত একটি পণ্য যোগ করুন');
       return;
     }
 
@@ -977,6 +990,21 @@ export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
               <X className="w-4 h-4" />
             </button>
           </div>
+        </div>
+      )}
+      {bookingFeedback && (
+        <div className="bg-rose-50 border border-rose-300 text-rose-800 rounded-2xl px-3.5 py-2.5 text-xs font-bold flex items-center justify-between gap-2 shadow-xs">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>{bookingFeedback}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setBookingFeedback(null)}
+            className="text-rose-500 hover:text-rose-800 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
       {/* Top Shop Selector & Quick Info Bar - Unlocked (Normal flow) */}
@@ -1776,6 +1804,21 @@ export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
 
             {/* Drawer Body: Items & Billing */}
             <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+              {bookingFeedback && (
+                <div className="bg-rose-50 border border-rose-300 text-rose-800 rounded-xl px-3 py-2 text-xs font-bold flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                    <span>{bookingFeedback}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setBookingFeedback(null)}
+                    className="text-rose-500 hover:text-rose-800 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
               {/* Items List */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between pb-1 border-b border-neutral-200 text-neutral-500 font-semibold">

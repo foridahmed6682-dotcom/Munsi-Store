@@ -58,7 +58,8 @@ import {
   getBusinessInfo,
   DEFAULT_BUSINESS_INFO,
   getCustomerDeliveryAddress,
-  saveCustomerDeliveryAddress
+  saveCustomerDeliveryAddress,
+  normalizeBanglaDigits
 } from '../lib/storage';
 import { saveCustomerAddressToCloud, googleSignIn, directEmailSignIn, logout } from '../lib/firebase';
 import {
@@ -284,8 +285,8 @@ export const CustomerStoreView: React.FC<CustomerStoreViewProps> = ({
   const [savedAddress, setSavedAddress] = useState<CustomerDeliveryAddress | null>(() =>
     getCustomerDeliveryAddress()
   );
-  const [customerName, setCustomerName] = useState(savedAddress?.name || currentUser?.displayName || '');
-  const [customerPhone, setCustomerPhone] = useState(savedAddress?.phone || currentUser?.phone || '');
+  const [customerName, setCustomerName] = useState<string>(savedAddress?.name || currentUser?.displayName || '');
+  const [customerPhone, setCustomerPhone] = useState<string>(savedAddress?.phone || currentUser?.phone || '');
   const [altPhone, setAltPhone] = useState(savedAddress?.altPhone || '');
   const [customerAddress, setCustomerAddress] = useState(savedAddress?.address || '');
   const [selectedZoneId, setSelectedZoneId] = useState<string>(deliveryZones[0]?.id || 'z-default');
@@ -312,14 +313,27 @@ export const CustomerStoreView: React.FC<CustomerStoreViewProps> = ({
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
 
   // Account Screen Address Form
-  const [accName, setAccName] = useState(savedAddress?.name || currentUser?.displayName || '');
-  const [accPhone, setAccPhone] = useState(savedAddress?.phone || currentUser?.phone || '');
-  const [accAddress, setAccAddress] = useState(savedAddress?.address || '');
-  const [accCity, setAccCity] = useState(savedAddress?.city || deliveryZones[0]?.name || 'গাইবান্ধা সদর');
+  const [accName, setAccName] = useState<string>(savedAddress?.name || currentUser?.displayName || '');
+  const [accPhone, setAccPhone] = useState<string>(savedAddress?.phone || currentUser?.phone || '');
+  const [accAddress, setAccAddress] = useState<string>(savedAddress?.address || '');
+  const [accCity, setAccCity] = useState<string>(savedAddress?.city || deliveryZones[0]?.name || 'গাইবান্ধা সদর');
   const [addressSaveSuccess, setAddressSaveSuccess] = useState('');
   const [showAccEmailLogin, setShowAccEmailLogin] = useState(false);
   const [accLoginEmail, setAccLoginEmail] = useState('');
   const [accLoginLoading, setAccLoginLoading] = useState(false);
+
+  useEffect(() => {
+    if (currentUser) {
+      if (currentUser.displayName) {
+        setCustomerName((prev) => prev || currentUser.displayName || '');
+        setAccName((prev) => prev || currentUser.displayName || '');
+      }
+      if (currentUser.phone) {
+        setCustomerPhone((prev) => prev || currentUser.phone || '');
+        setAccPhone((prev) => prev || currentUser.phone || '');
+      }
+    }
+  }, [currentUser?.displayName, currentUser?.phone]);
 
   const copyToClipboard = (text: string) => {
     navigator.clipboard.writeText(text);
@@ -494,12 +508,12 @@ export const CustomerStoreView: React.FC<CustomerStoreViewProps> = ({
   const updateQuantity = (productId: string, newQty: number) => {
     const product = products.find((p) => p.id === productId);
     if (!product) return;
-    if (newQty <= 0) {
+    if (newQty <= 0 || (Number(product.stock) || 0) <= 0) {
       const updated = { ...cart };
       delete updated[productId];
       setCart(updated);
     } else {
-      const capped = Math.min(newQty, Math.max(1, product.stock));
+      const capped = Math.min(newQty, Number(product.stock));
       setCart((prev) => ({ ...prev, [productId]: capped }));
     }
   };
@@ -542,7 +556,7 @@ export const CustomerStoreView: React.FC<CustomerStoreViewProps> = ({
     e.preventDefault();
     const errors: Record<string, string> = {};
     if (!customerName.trim()) errors.name = 'আপনার নাম লিখুন';
-    const cleanPhone = customerPhone.replace(/[-\s]/g, '');
+    const cleanPhone = normalizeBanglaDigits(customerPhone).replace(/[-\s]/g, '');
     if (!/^01[3-9]\d{8}$/.test(cleanPhone)) {
       errors.phone = 'সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)';
     }

@@ -1,5 +1,6 @@
 import { Order, Product, Shop } from '../types';
 import { getStoredGoogleToken } from './firebaseAuth';
+import { getLocalDateISO, getOrders, getProducts, getShops } from './storage';
 
 const SPREADSHEET_TITLE = 'Munsi Store - DSR Orders & Inventory';
 const STORAGE_KEY_SPREADSHEET_ID = 'dsr_google_spreadsheet_id';
@@ -180,12 +181,10 @@ export async function syncOrdersToGoogleSheets(
     }
 
     if (!products || products.length === 0) {
-      const rawProducts = localStorage.getItem('dsr_products_v1');
-      products = rawProducts ? JSON.parse(rawProducts) : [];
+      products = getProducts();
     }
     if (!shops || shops.length === 0) {
-      const rawShops = localStorage.getItem('dsr_shops_v1');
-      shops = rawShops ? JSON.parse(rawShops) : [];
+      shops = getShops();
     }
 
     const { id: spreadsheetId, url } = await getOrCreateSpreadsheet(token);
@@ -307,7 +306,7 @@ export async function backupReportToGoogleDrive(
   products: Product[],
   shops: Shop[]
 ): Promise<{ fileId: string; fileName: string; webViewLink?: string }> {
-  const today = new Date().toISOString().split('T')[0];
+  const today = getLocalDateISO();
   const fileName = `Munsi_Store_Daily_Sales_Backup_${today}.json`;
 
   const totalSales = orders.reduce((sum, o) => sum + o.netTotal, 0);
@@ -383,13 +382,9 @@ export async function backupAllDataToGoogleDrive(
       throw new Error('গুগল অ্যাকাউন্ট সাইন ইন করা নেই। অনুগ্রহ করে প্রথমে গুগল লগইন করুন।');
     }
 
-    const rawOrders = localStorage.getItem('dsr_orders_v1');
-    const rawProducts = localStorage.getItem('dsr_products_v1');
-    const rawShops = localStorage.getItem('dsr_shops_v1');
-
-    const orders: Order[] = rawOrders ? JSON.parse(rawOrders) : [];
-    const products: Product[] = rawProducts ? JSON.parse(rawProducts) : [];
-    const shops: Shop[] = rawShops ? JSON.parse(rawShops) : [];
+    const orders: Order[] = getOrders();
+    const products: Product[] = getProducts();
+    const shops: Shop[] = getShops();
 
     const res = await backupReportToGoogleDrive(activeToken, orders, products, shops);
     return {

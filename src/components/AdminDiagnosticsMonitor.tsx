@@ -252,10 +252,9 @@ export const AdminDiagnosticsMonitor: React.FC<AdminDiagnosticsMonitorProps> = (
   };
 
   const [isClearingIDB, setIsClearingIDB] = useState(false);
+  const [confirmRefreshIdb, setConfirmRefreshIdb] = useState(false);
   const handleRefreshIndexedDBCache = async () => {
-    if (!window.confirm('আপনি কি ব্রাউজারের IndexedDB অফলাইন ক্যাশ রিফ্রেশ করতে চান? (এটি ক্লাউড ডাটা মুছবে না, শুধুমাত্র ব্রাউজার ক্যাশ ক্লিন করে নতুন করে সিঙ্ক করবে)')) {
-      return;
-    }
+    setConfirmRefreshIdb(false);
     setIsClearingIDB(true);
     try {
       await clearAllIndexedDBData();
@@ -730,18 +729,37 @@ export const AdminDiagnosticsMonitor: React.FC<AdminDiagnosticsMonitorProps> = (
               ব্রাউজার মেমোরিতে সম্পূর্ণ অর্ডার, ইনভেন্টরি ও ভারী ছবি সুরক্ষিত।
             </p>
           </div>
-          <div className="pt-2 border-t border-neutral-100 flex items-center justify-between">
+          <div className="pt-2 border-t border-neutral-100 flex items-center justify-between gap-2">
             <span className="text-[10px] text-neutral-500 font-medium">১-ক্লিক ক্যাশ টুল</span>
-            <button
-              type="button"
-              disabled={isClearingIDB}
-              onClick={handleRefreshIndexedDBCache}
-              className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 disabled:opacity-50 text-indigo-900 font-bold text-[10px] flex items-center gap-1 cursor-pointer transition-colors"
-              title="ব্রাউজারের IndexedDB ক্যাশ রিফ্রেশ করুন"
-            >
-              <RefreshCw className={`w-3 h-3 ${isClearingIDB ? 'animate-spin' : ''}`} />
-              <span>{isClearingIDB ? 'রিফ্রেশ হচ্ছে...' : 'ক্যাশ রিফ্রেশ করুন'}</span>
-            </button>
+            {confirmRefreshIdb ? (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={handleRefreshIndexedDBCache}
+                  className="px-2 py-1 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white font-bold text-[10px] cursor-pointer"
+                >
+                  নিশ্চিত করুন
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmRefreshIdb(false)}
+                  className="px-2 py-1 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-neutral-600 font-bold text-[10px] cursor-pointer"
+                >
+                  বাতিল
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={isClearingIDB}
+                onClick={() => setConfirmRefreshIdb(true)}
+                className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 disabled:opacity-50 text-indigo-900 font-bold text-[10px] flex items-center gap-1 cursor-pointer transition-colors"
+                title="ব্রাউজারের IndexedDB ক্যাশ রিফ্রেশ করুন"
+              >
+                <RefreshCw className={`w-3 h-3 ${isClearingIDB ? 'animate-spin' : ''}`} />
+                <span>{isClearingIDB ? 'রিফ্রেশ হচ্ছে...' : 'ক্যাশ রিফ্রেশ করুন'}</span>
+              </button>
+            )}
           </div>
         </div>
 

@@ -61,7 +61,8 @@ import {
   resetBatchShopDuesLocal,
   deleteAllStaffAuthorizedEmailsLocal,
   recordDiagnosticEvent,
-  prepareDeletedIdsForRestore
+  prepareDeletedIdsForRestore,
+  getLocalDateISO
 } from './lib/storage';
 import {
   subscribeToCloudShops,
@@ -218,7 +219,7 @@ export default function App() {
 
   const isActualAdmin =
     userProfile?.role === 'admin' ||
-    userProfile?.email?.toLowerCase().trim() === 'foridahmed6682@gmail.com' ||
+    isMainSuperAdmin(userProfile?.email) ||
     authorizedEmails.some(
       (a) =>
         a.email?.toLowerCase().trim() === userProfile?.email?.toLowerCase().trim() &&
@@ -234,6 +235,7 @@ export default function App() {
 
   // Toast / Notification
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'info' | 'error' } | null>(null);
+  const toastTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Memo Modal
   const [selectedMemoOrder, setSelectedMemoOrder] = useState<Order | null>(null);
@@ -255,8 +257,14 @@ export default function App() {
   const [cartCount, setCartCount] = useState<number>(0);
 
   const showToast = (text: string, type: 'success' | 'info' | 'error' = 'info') => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
     setToastMessage({ text, type });
-    setTimeout(() => setToastMessage(null), 4000);
+    toastTimerRef.current = setTimeout(() => {
+      setToastMessage(null);
+      toastTimerRef.current = null;
+    }, 4000);
   };
 
   // Tab sync and role alignment
@@ -934,8 +942,9 @@ export default function App() {
       const nowMs = Date.now();
       const memoNumber = orderData.memoNumber || `MS-${nowMs.toString().slice(-6)}`;
       const newOrder: Order = {
+        ...orderData,
         id: orderData.id || `ord-${nowMs}`,
-        orderDate: nowIso,
+        orderDate: orderData.orderDate || nowIso,
         updatedAt: nowIso,
         updatedAtMs: nowMs,
         syncedWithSheets: false,
@@ -943,7 +952,6 @@ export default function App() {
         bookedByName: userProfile?.displayName || orderData.bookedByName || (activeSimulatedRole === 'dsr' ? 'হাবিবুর রহমান (DSR)' : activeSimulatedRole === 'customer' ? 'অনলাইন কাস্টমার' : 'এডমিন অফিসার'),
         bookedByRole: orderData.bookedByRole || activeSimulatedRole,
         _isOfflinePending: isCurrentlyOffline,
-        ...orderData,
         memoNumber,
       };
 
@@ -996,7 +1004,7 @@ export default function App() {
           const updatedShop: Shop = {
             ...shopToUpdate,
             previousDue: Math.max(0, (shopToUpdate.previousDue || 0) + addedDueNow),
-            lastVisitDate: nowIso.split('T')[0],
+            lastVisitDate: getLocalDateISO(),
             updatedAt: nowIso,
             _isOfflinePending: isCurrentlyOffline,
           };
@@ -1083,10 +1091,11 @@ export default function App() {
 
       if (targetShop) {
         const nowIso = new Date().toISOString();
+        const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
         const updatedShop: Shop = {
           ...targetShop,
           updatedAt: nowIso,
-          _isOfflinePending: true,
+          _isOfflinePending: isCurrentlyOffline,
         };
         saveShop(updatedShop);
         saveShopToCloud(updatedShop).catch(() => {});
@@ -1339,7 +1348,7 @@ export default function App() {
 
     // Also synchronize supplier and product name in matching items of existing orders
     setOrders((prevOrders) => {
-      let ordersChanged = false;
+      const changedOrders: Order[] = [];
       const updatedOrders = prevOrders.map((ord) => {
         let itemsChanged = false;
         const newItems = ord.items.map((it) => {
@@ -1361,15 +1370,21 @@ export default function App() {
         });
 
         if (itemsChanged) {
-          ordersChanged = true;
-          return { ...ord, items: newItems };
+          const nextOrd = {
+            ...ord,
+            items: newItems,
+            updatedAt: new Date().toISOString(),
+            updatedAtMs: Date.now(),
+          };
+          changedOrders.push(nextOrd);
+          return nextOrd;
         }
         return ord;
       });
 
-      if (ordersChanged) {
+      if (changedOrders.length > 0) {
         saveOrders(updatedOrders);
-        updatedOrders.forEach((o) => {
+        changedOrders.forEach((o) => {
           saveOrderToCloud(o).catch(() => {});
         });
         return updatedOrders;
@@ -1463,17 +1478,29 @@ export default function App() {
 
     // If route banglaName changed, update any shops using the old route name
     const oldNameToMatch = oldRoute?.banglaName || oldShopRouteName;
+    const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+    const nowIso = new Date().toISOString();
     if (oldNameToMatch && oldNameToMatch !== saved.banglaName) {
+      const updatedShopIds = new Map<string, Shop>();
       shops.forEach((s) => {
         if (
           s.routeArea?.trim() === oldNameToMatch.trim() ||
           (oldRoute?.name && s.routeArea?.trim() === oldRoute.name.trim())
         ) {
-          const updatedShop = { ...s, routeArea: saved.banglaName };
+          const updatedShop = {
+            ...s,
+            routeArea: saved.banglaName,
+            updatedAt: nowIso,
+            _isOfflinePending: isCurrentlyOffline,
+          };
           saveShop(updatedShop);
           saveShopToCloud(updatedShop).catch(() => {});
+          updatedShopIds.set(updatedShop.id, updatedShop);
         }
       });
+      if (updatedShopIds.size > 0) {
+        setShops((prev) => prev.map((s) => updatedShopIds.get(s.id) || s));
+      }
     }
 
     reloadData();
@@ -1499,16 +1526,28 @@ export default function App() {
         (r) => r.id !== routeId && r.banglaName.trim() !== deletedBanglaName.trim()
       );
       const fallbackRouteName = remainingRoutes[0]?.banglaName || 'পলাশবাড়ী';
+      const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+      const nowIso = new Date().toISOString();
+      const updatedShopMap = new Map<string, Shop>();
       shops.forEach((s) => {
         if (
           s.routeArea?.trim() === deletedBanglaName.trim() ||
           s.routeArea?.trim() === deletedEngName.trim()
         ) {
-          const updatedShop = { ...s, routeArea: fallbackRouteName };
+          const updatedShop = {
+            ...s,
+            routeArea: fallbackRouteName,
+            updatedAt: nowIso,
+            _isOfflinePending: isCurrentlyOffline,
+          };
           saveShop(updatedShop);
           saveShopToCloud(updatedShop).catch(() => {});
+          updatedShopMap.set(updatedShop.id, updatedShop);
         }
       });
+      if (updatedShopMap.size > 0) {
+        setShops((prev) => prev.map((s) => updatedShopMap.get(s.id) || s));
+      }
     }
 
     showToast('রুট সফলভাবে মুছে ফেলা হয়েছে', 'info');
@@ -1701,6 +1740,9 @@ export default function App() {
     const prevOrderDueApplied = ord.deliveryStatus === 'DELIVERED' ? ord.dueAmount || 0 : 0;
     const dueDelta = dueAmount - prevOrderDueApplied;
 
+    const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+    const nowIso = new Date().toISOString();
+
     let updatedShopDue = ord.totalOutstandingAfterOrder || 0;
     if (ord.shopId && ord.shopId !== 'shop-direct-customer') {
       const targetShop = shops.find((s) => s.id === ord.shopId);
@@ -1709,18 +1751,23 @@ export default function App() {
         const updatedShop: Shop = {
           ...targetShop,
           previousDue: updatedShopDue,
-          lastVisitDate: new Date().toISOString().split('T')[0],
+          lastVisitDate: getLocalDateISO(),
+          updatedAt: nowIso,
+          _isOfflinePending: isCurrentlyOffline,
         };
         saveShop(updatedShop);
         saveShopToCloud(updatedShop).catch(() => {});
+        setShops((prev) => prev.map((s) => (s.id === updatedShop.id ? updatedShop : s)));
       }
     }
 
-    // Restore stock for returned items that are not damaged
+    // Restore stock for returned items that are not damaged (accumulated cleanly per product)
     if (returnedItems && returnedItems.length > 0) {
+      const restoreMap = new Map<string, number>();
+      const latestProducts = getProducts();
       for (const ret of returnedItems) {
         if (ret.quantity > 0 && ret.actionNote !== 'ড্যামেজ / নষ্ট') {
-          const prod = products.find(
+          const prod = latestProducts.find(
             (p) =>
               p.id === ret.productId ||
               p.banglaName === ret.productName ||
@@ -1728,16 +1775,31 @@ export default function App() {
           );
           if (prod) {
             const restoreQty = calcStockDeductionInBaseUnit(prod, ret.quantity, ret.unit);
-            adjustProductStock(prod.id, restoreQty);
-            const updatedProd = { ...prod, stock: prod.stock + restoreQty };
-            saveProductToCloud(updatedProd).catch(() => {});
+            if (restoreQty > 0) {
+              restoreMap.set(prod.id, (restoreMap.get(prod.id) || 0) + restoreQty);
+            }
           }
         }
       }
+      if (restoreMap.size > 0) {
+        const updatedProdsMap = new Map<string, Product>();
+        restoreMap.forEach((totalRestore, prodId) => {
+          const prod = latestProducts.find((p) => p.id === prodId);
+          if (!prod) return;
+          adjustProductStock(prod.id, totalRestore);
+          const updatedProd: Product = {
+            ...prod,
+            stock: +(Number(prod.stock || 0) + totalRestore).toFixed(2),
+            updatedAt: nowIso,
+            _isOfflinePending: isCurrentlyOffline,
+          };
+          saveProduct(updatedProd);
+          saveProductToCloud(updatedProd).catch(() => {});
+          updatedProdsMap.set(prodId, updatedProd);
+        });
+        setProducts((prev) => prev.map((p) => updatedProdsMap.get(p.id) || p));
+      }
     }
-
-    const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
-    const nowIso = new Date().toISOString();
     const updatedOrder: Order = {
       ...ord,
       deliveryStatus: 'DELIVERED',
@@ -2006,12 +2068,16 @@ export default function App() {
     ) {
       const targetShop = shops.find((s) => s.id === target.shopId);
       if (targetShop) {
+        const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
         const updatedShop: Shop = {
           ...targetShop,
           previousDue: Math.max(0, (targetShop.previousDue || 0) - (target.dueAmount || 0)),
+          updatedAt: new Date().toISOString(),
+          _isOfflinePending: isCurrentlyOffline,
         };
         saveShop(updatedShop);
         saveShopToCloud(updatedShop).catch(() => {});
+        setShops((prev) => prev.map((s) => (s.id === updatedShop.id ? updatedShop : s)));
       }
     }
     deleteOrder(orderId);
@@ -2414,7 +2480,7 @@ export default function App() {
         triggerReason: 'ম্যানুয়াল ফুল ব্যাকআপ',
       });
       saveAutoBackupSnapshot(backup, 'ম্যানুয়াল ব্যাকআপ ডাউনলোড');
-      const today = new Date().toISOString().split('T')[0];
+      const today = getLocalDateISO();
       downloadJSONFile(backup, `MunsiStore_FullBackup_${today}.json`);
       showToast('সম্পূর্ণ ডাটাবেজ ব্যাকআপ (JSON) সফলভাবে ডাউনলোড হয়েছে!', 'success');
     } catch (e: any) {
@@ -2424,6 +2490,7 @@ export default function App() {
 
   // Automatic Background Rolling Snapshot & 3x Daily Scheduled Auto-Download (9:00 AM, 8:00 PM, 10:00 PM)
   useEffect(() => {
+    if (activeSimulatedRole !== 'admin') return;
     if (orders.length === 0 && products.length === 0 && shops.length === 0) return;
 
     const runScheduledBackupCheck = (saveSnap = false) => {
@@ -2437,12 +2504,10 @@ export default function App() {
       if (saveSnap) {
         saveAutoBackupSnapshot(fullBackup, 'স্বয়ংক্রিয় ব্যাকআপ');
       }
-      if (activeSimulatedRole === 'admin') {
-        const slotLabel = checkAndTriggerDailyAutoDownload(fullBackup);
-        if (slotLabel) {
-          saveAutoBackupSnapshot(fullBackup, `অটো-ডাউনলোড (${slotLabel})`);
-          showToast(`অটো-ব্যাকআপ ফাইল (${slotLabel}) ডিভাইসে স্বয়ংক্রিয়ভাবে ডাউনলোড হয়েছে!`, 'success');
-        }
+      const slotLabel = checkAndTriggerDailyAutoDownload(fullBackup);
+      if (slotLabel) {
+        saveAutoBackupSnapshot(fullBackup, `অটো-ডাউনলোড (${slotLabel})`);
+        showToast(`অটো-ব্যাকআপ ফাইল (${slotLabel}) ডিভাইসে স্বয়ংক্রিয়ভাবে ডাউনলোড হয়েছে!`, 'success');
       }
     };
 

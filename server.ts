@@ -5,6 +5,8 @@ import { GoogleGenAI } from '@google/genai';
 import dotenv from 'dotenv';
 import webpush from 'web-push';
 import fs from 'fs';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 
 dotenv.config();
 
@@ -568,6 +570,120 @@ async function startServer() {
     res.json({ status: 'ok', timestamp: new Date().toISOString() });
   });
 
+  // SSRF-safe server image proxy for offline IndexedDB blob caching when external image hosts lack CORS headers
+  const isBlockedIpAddress = (ip: string): boolean => {
+    const clean = ip.replace(/^::ffff:/i, '').trim();
+    if (!clean) return true;
+    if (clean === '::1' || clean === '::') return true;
+    const lower = clean.toLowerCase();
+    if (lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80')) return true;
+    if (net.isIPv4(clean)) {
+      const parts = clean.split('.').map(Number);
+      if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
+      const [a, b] = parts;
+      if (a === 0 || a === 10 || a === 127) return true;
+      if (a === 169 && b === 254) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 100 && b >= 64 && b <= 127) return true;
+      if (a >= 224) return true;
+    }
+    return false;
+  };
+
+  const validateExternalImageUrl = async (rawUrl: string): Promise<URL> => {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('Only HTTP/HTTPS URLs are supported');
+    }
+    if (parsed.username || parsed.password) {
+      throw new Error('Credentials in URL are not allowed');
+    }
+    const hostname = parsed.hostname.toLowerCase();
+    if (
+      !hostname ||
+      hostname === 'localhost' ||
+      hostname.endsWith('.localhost') ||
+      hostname.endsWith('.local') ||
+      hostname.endsWith('.internal')
+    ) {
+      throw new Error('Private hostnames are blocked');
+    }
+    if (net.isIP(hostname)) {
+      if (isBlockedIpAddress(hostname)) {
+        throw new Error('Private IP addresses are blocked');
+      }
+      return parsed;
+    }
+    const resolved = await dns.lookup(hostname, { all: true });
+    if (!resolved || resolved.length === 0 || resolved.some((entry) => isBlockedIpAddress(entry.address))) {
+      throw new Error('Hostname resolved to a blocked IP address');
+    }
+    return parsed;
+  };
+
+  app.get('/api/proxy-image', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl || rawUrl.length > 2048) {
+      return res.status(400).json({ error: 'Valid image URL is required' });
+    }
+    try {
+      let currentUrl = (await validateExternalImageUrl(rawUrl)).toString();
+      let upstreamRes: Response | null = null;
+      const MAX_REDIRECTS = 3;
+
+      for (let i = 0; i <= MAX_REDIRECTS; i++) {
+        upstreamRes = await fetch(currentUrl, {
+          method: 'GET',
+          redirect: 'manual',
+          signal: AbortSignal.timeout(8000),
+          headers: {
+            Accept: 'image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.8',
+            'User-Agent': 'MunsiStoreImageCacher/1.0',
+          },
+        });
+
+        if (upstreamRes.status >= 300 && upstreamRes.status < 400) {
+          const location = upstreamRes.headers.get('location');
+          if (!location || i === MAX_REDIRECTS) {
+            return res.status(400).json({ error: 'Too many or invalid redirects' });
+          }
+          const nextUrl = new URL(location, currentUrl).toString();
+          currentUrl = (await validateExternalImageUrl(nextUrl)).toString();
+          continue;
+        }
+        break;
+      }
+
+      if (!upstreamRes || !upstreamRes.ok) {
+        return res.status(upstreamRes?.status || 502).json({ error: 'Upstream image fetch failed' });
+      }
+
+      const contentType = (upstreamRes.headers.get('content-type') || '').toLowerCase().split(';')[0].trim();
+      if (!contentType.startsWith('image/') || contentType.includes('svg')) {
+        return res.status(415).json({ error: 'Unsupported content type' });
+      }
+
+      const contentLenHeader = Number(upstreamRes.headers.get('content-length') || '0');
+      const MAX_BYTES = 5 * 1024 * 1024;
+      if (contentLenHeader > MAX_BYTES) {
+        return res.status(413).json({ error: 'Image exceeds 5MB limit' });
+      }
+
+      const arrayBuffer = await upstreamRes.arrayBuffer();
+      if (arrayBuffer.byteLength < 40 || arrayBuffer.byteLength > MAX_BYTES) {
+        return res.status(413).json({ error: 'Invalid image byte size' });
+      }
+
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      return res.send(Buffer.from(arrayBuffer));
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || 'Image proxy failed' });
+    }
+  });
+
   // Direct Image Storage Upload API (Converts Base64 to clean permanent static image file)
   app.post('/api/images/upload', (req, res) => {
     try {
@@ -777,10 +893,11 @@ async function startServer() {
           body.businessInfo ||
           body.forceCatalogSync
       );
+      const skipFirestoreWrite = Boolean(body.skipFirestoreWrite);
 
       if (changed) {
         saveServerDbMirror();
-        if (isExplicitMutation || touchedCatalogs.size > 0) {
+        if (!skipFirestoreWrite && (isExplicitMutation || touchedCatalogs.size > 0)) {
           touchedCatalogs.forEach((catKey) => {
             const list = (serverDbMirror as any)[catKey];
             if (Array.isArray(list)) {
