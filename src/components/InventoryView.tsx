@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Package,
   Search,
@@ -29,9 +29,10 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { Product, Category, Supplier } from '../types';
-import { DEMO_PRODUCT_IDS, parseBanglaNumber, getSuppliers, addOrUpdateSupplier } from '../lib/storage';
+import { DEMO_PRODUCT_IDS, parseBanglaNumber, getSuppliers, addOrUpdateSupplier, getProducts } from '../lib/storage';
 import { processImageFile } from '../lib/imageUtils';
 import { uploadImageToCloudStorage, isCloudStorageUrl } from '../lib/cloudStorage';
+import { saveProductImageToIndexedDB } from '../lib/indexedDb';
 import { printProductsBatch } from '../lib/printService';
 import {
   downloadInventoryCSV,
@@ -137,6 +138,18 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [uploadStatusMsg, setUploadStatusMsg] = useState<{ text: string; isError?: boolean } | null>(null);
   const [productFormError, setProductFormError] = useState<string | null>(null);
+  const draftProductIdRef = useRef<string>('');
+  const isAddProductOpenRef = useRef<boolean>(false);
+  const pendingImageUploadRef = useRef<{
+    productId: string;
+    dataUrl: string;
+    promise: Promise<string>;
+    resolvedUrl?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    isAddProductOpenRef.current = isAddProductOpen;
+  }, [isAddProductOpen]);
 
   const categories = useMemo(() => {
     const set = new Set<string>();
@@ -222,6 +235,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   };
 
   const openAddProductModal = () => {
+    draftProductIdRef.current = `prod-${Date.now()}`;
+    pendingImageUploadRef.current = null;
+    isAddProductOpenRef.current = true;
     setEditingProduct(null);
     setConfirmDeleteProductId(null);
     setNewProdName('');
@@ -242,6 +258,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   };
 
   const openEditProductModal = (prod: Product) => {
+    draftProductIdRef.current = prod.id;
+    pendingImageUploadRef.current = null;
+    isAddProductOpenRef.current = true;
     setEditingProduct(prod);
     setNewProdName(prod.name || '');
     setNewBanglaName(prod.banglaName || '');
@@ -546,30 +565,53 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     try {
       const compressedDataUrl = await processImageFile(file, 400, 28 * 1024);
       const kb = Math.max(1, Math.round((compressedDataUrl.length * 0.75) / 1024));
+      const targetId = editingProduct?.id || draftProductIdRef.current || `prod-${Date.now()}`;
+      draftProductIdRef.current = targetId;
+
+      await saveProductImageToIndexedDB(targetId, compressedDataUrl).catch(() => {});
+
       // Show preview immediately without blocking
       setNewImageUrl(compressedDataUrl);
       setIsUploadingImage(false);
       setUploadStatusMsg({ text: `ছবি সফলভাবে অপ্টিমাইজ হয়েছে! সাইজ মাত্র ${kb} KB (ডাটা সাশ্রয়ী)`, isError: false });
 
-      // Non-blocking background cloud upload
-      const targetId = editingProduct?.id || `prod-${Date.now()}`;
-      uploadImageToCloudStorage(compressedDataUrl, 'products', targetId)
+      // Non-blocking background cloud upload tracked via ref so Save can await or patch safely
+      const uploadPromise = uploadImageToCloudStorage(compressedDataUrl, 'products', targetId)
         .then((cloudUrl) => {
           if (isCloudStorageUrl(cloudUrl)) {
-            setNewImageUrl(cloudUrl);
-            setUploadStatusMsg({ text: 'ছবি ক্লাউড স্টোরেজে সফলভাবে আপলোড হয়েছে! (লিংক সংরক্ষিত)', isError: false });
+            if (
+              pendingImageUploadRef.current &&
+              pendingImageUploadRef.current.productId === targetId &&
+              pendingImageUploadRef.current.dataUrl === compressedDataUrl
+            ) {
+              pendingImageUploadRef.current.resolvedUrl = cloudUrl;
+            }
+            if (isAddProductOpenRef.current && draftProductIdRef.current === targetId) {
+              setNewImageUrl((prev) => (prev === compressedDataUrl ? cloudUrl : prev));
+              setUploadStatusMsg({ text: 'ছবি সার্ভারে সফলভাবে আপলোড হয়েছে! (লিংক সংরক্ষিত)', isError: false });
+            } else if (onUpdateProduct) {
+              const latestSaved = getProducts().find((p) => p.id === targetId);
+              if (latestSaved && latestSaved.imageUrl === compressedDataUrl) {
+                onUpdateProduct({ ...latestSaved, imageUrl: cloudUrl });
+              }
+            }
           }
+          return cloudUrl;
         })
-        .catch(() => {
-          // Compressed Data URL is already saved and lightweight (<28 KB)
-        });
+        .catch(() => compressedDataUrl);
+
+      pendingImageUploadRef.current = {
+        productId: targetId,
+        dataUrl: compressedDataUrl,
+        promise: uploadPromise,
+      };
     } catch (err: any) {
       setUploadStatusMsg({ text: err?.message || 'ছবি প্রসেস করতে সমস্যা হয়েছে', isError: true });
       setIsUploadingImage(false);
     }
   };
 
-  const handleProductFormSubmit = (e: React.FormEvent) => {
+  const handleProductFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isUploadingImage) return;
     if (!newBanglaName.trim() && !newProdName.trim()) {
@@ -588,6 +630,32 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     const stockNum = Math.max(0, Math.round(rawStock));
     const minAlertNum = Math.max(1, Math.round(parseBanglaNumber(newMinAlert, 5)));
 
+    const submittingProdId = editingProduct?.id || draftProductIdRef.current || `prod-${Date.now()}`;
+    let finalImageUrl = newImageUrl.trim();
+    const pendingUpload = pendingImageUploadRef.current;
+    if (
+      finalImageUrl.startsWith('data:') &&
+      pendingUpload &&
+      pendingUpload.productId === submittingProdId &&
+      pendingUpload.dataUrl === finalImageUrl
+    ) {
+      if (pendingUpload.resolvedUrl && isCloudStorageUrl(pendingUpload.resolvedUrl)) {
+        finalImageUrl = pendingUpload.resolvedUrl;
+      } else if (typeof navigator === 'undefined' || navigator.onLine) {
+        const uploadedUrl = await Promise.race([
+          pendingUpload.promise.catch(() => ''),
+          new Promise<string>((resolve) => setTimeout(() => resolve(''), 2500)),
+        ]);
+        if (isCloudStorageUrl(uploadedUrl)) {
+          finalImageUrl = uploadedUrl;
+        }
+      }
+    }
+
+    if (finalImageUrl) {
+      saveProductImageToIndexedDB(submittingProdId, finalImageUrl).catch(() => {});
+    }
+
     if (editingProduct && onUpdateProduct) {
       const updated: Product = {
         ...editingProduct,
@@ -603,12 +671,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         stock: stockNum,
         minStockAlert: minAlertNum,
         tradeOfferDesc: newTradeOffer.trim() || '',
-        imageUrl: newImageUrl.trim() || editingProduct.imageUrl || '',
+        imageUrl: finalImageUrl,
       };
       onUpdateProduct(updated);
     } else {
       const created: Product = {
-        id: `prod-${Date.now()}`,
+        id: submittingProdId,
         name: newProdName.trim() || newBanglaName.trim(),
         banglaName: newBanglaName.trim() || newProdName.trim(),
         sku: newSku.trim() || `SKU-${Date.now().toString().slice(-4)}`,
@@ -620,9 +688,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         stock: stockNum,
         minStockAlert: minAlertNum,
         tradeOfferDesc: newTradeOffer.trim() || '',
-        imageUrl:
-          newImageUrl.trim() ||
-          'https://images.unsplash.com/photo-1542838132-92c53300491e?w=500&auto=format&fit=crop&q=80',
+        imageUrl: finalImageUrl,
       };
       onAddProduct(created);
       setSearch('');
@@ -630,6 +696,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       setSupplierFilter('all');
     }
 
+    isAddProductOpenRef.current = false;
     setIsAddProductOpen(false);
     setEditingProduct(null);
     setNewProdName('');

@@ -6,6 +6,8 @@ import {
   saveProductImageToIndexedDB,
   getAllProductImagesFromIndexedDB,
   getCachedOfflineObjectUrl,
+  getCachedImageSourceUrl,
+  invalidateCachedOfflineObjectUrl,
   precacheProductImagesToIndexedDB,
   saveSingleItemToIndexedDB,
   deleteItemFromIndexedDB,
@@ -932,12 +934,18 @@ export async function initializeStorageFromIndexedDB(): Promise<{
 
     // Attach offline blob images from IndexedDB cleanly without overwriting persistent imageUrl with ephemeral blob: URLs
     prods = prods.map((p) => {
-      const offlineUrl = idbImages?.[p.id] || getCachedOfflineObjectUrl(p.id);
-      const cleanImageUrl = p.imageUrl && !p.imageUrl.startsWith('blob:') ? p.imageUrl : '';
+      const cleanImageUrl = p.imageUrl && !p.imageUrl.startsWith('blob:') ? p.imageUrl.trim() : '';
+      const rawOfflineUrl = idbImages?.[p.id] || getCachedOfflineObjectUrl(p.id);
+      const cachedSource = getCachedImageSourceUrl(p.id);
+      const shouldAttachBlob =
+        Boolean(rawOfflineUrl) &&
+        Boolean(cleanImageUrl) &&
+        (!cachedSource || cachedSource === cleanImageUrl || (typeof navigator !== 'undefined' && !navigator.onLine));
+      const { _offlineBlobUrl: _discarded, ...rest } = p;
       return {
-        ...p,
+        ...rest,
         imageUrl: cleanImageUrl,
-        ...(offlineUrl ? { _offlineBlobUrl: offlineUrl } : {}),
+        ...(shouldAttachBlob && rawOfflineUrl ? { _offlineBlobUrl: rawOfflineUrl } : {}),
       };
     });
 
@@ -1047,15 +1055,49 @@ export function saveProducts(products: Product[]) {
     .filter((p) => p && !deletedIds.has(p.id))
     .map((p) => {
       const prev = prevById.get(p.id);
-      const cachedBlobUrl = getCachedOfflineObjectUrl(p.id) || prev?._offlineBlobUrl || p._offlineBlobUrl;
-      const persistentImageUrl =
-        p.imageUrl && !p.imageUrl.startsWith('blob:')
-          ? p.imageUrl
-          : prev?.imageUrl && !prev.imageUrl.startsWith('blob:')
-          ? prev.imageUrl
+      const incomingImageUrl =
+        typeof p.imageUrl === 'string' && !p.imageUrl.startsWith('blob:') ? p.imageUrl.trim() : '';
+      const prevImageUrl =
+        prev && typeof prev.imageUrl === 'string' && !prev.imageUrl.startsWith('blob:')
+          ? prev.imageUrl.trim()
           : '';
+
+      const wasCleared = prev !== undefined && prevImageUrl !== '' && incomingImageUrl === '';
+      const wasChanged = prev !== undefined && incomingImageUrl !== prevImageUrl;
+
+      const persistentImageUrl =
+        incomingImageUrl || (typeof p.imageUrl === 'string' && p.imageUrl.startsWith('blob:') ? prevImageUrl : '');
+
+      let cachedBlobUrl: string | undefined;
+      if (wasCleared || persistentImageUrl === '') {
+        invalidateCachedOfflineObjectUrl(p.id);
+        if (isIndexedDBSupported()) {
+          deleteItemFromIndexedDB('productImages', p.id).catch(() => {});
+        }
+      } else if (wasChanged) {
+        invalidateCachedOfflineObjectUrl(p.id);
+        const liveMemBlob = getCachedOfflineObjectUrl(p.id);
+        const cachedSource = getCachedImageSourceUrl(p.id);
+        if (liveMemBlob && cachedSource === persistentImageUrl) {
+          cachedBlobUrl = liveMemBlob;
+        }
+      } else {
+        const liveMemBlob = getCachedOfflineObjectUrl(p.id);
+        const cachedSource = getCachedImageSourceUrl(p.id);
+        if (liveMemBlob && (!cachedSource || cachedSource === persistentImageUrl)) {
+          cachedBlobUrl = liveMemBlob;
+        } else if (prev?._offlineBlobUrl && !persistentImageUrl.startsWith('data:')) {
+          cachedBlobUrl = prev._offlineBlobUrl;
+        }
+      }
+
+      if (persistentImageUrl.startsWith('data:') && isIndexedDBSupported()) {
+        saveProductImageToIndexedDB(p.id, persistentImageUrl).catch(() => {});
+      }
+
+      const { _offlineBlobUrl: _discarded, ...rest } = p;
       return {
-        ...p,
+        ...rest,
         imageUrl: persistentImageUrl,
         ...(cachedBlobUrl ? { _offlineBlobUrl: cachedBlobUrl } : {}),
       };

@@ -101,6 +101,9 @@ export async function uploadImageToCloudStorage(
       if (res.ok) {
         const data = await res.json();
         if (data.url && typeof data.url === 'string') {
+          if (customId && (dataUrlString || imageSource)) {
+            await saveProductImageToIndexedDB(customId, (dataUrlString || imageSource) as any, data.url).catch(() => {});
+          }
           return data.url;
         }
       }
@@ -142,6 +145,9 @@ export async function uploadImageToCloudStorage(
         2500,
         'Firebase Storage getDownloadURL timed out'
       );
+      if (customId && (dataUrlString || imageSource)) {
+        await saveProductImageToIndexedDB(customId, (dataUrlString || imageSource) as any, downloadUrl).catch(() => {});
+      }
       return downloadUrl;
     } catch (err: any) {
       console.warn(`[Cloud Storage] Firebase Storage not active on free plan:`, err?.message || err);

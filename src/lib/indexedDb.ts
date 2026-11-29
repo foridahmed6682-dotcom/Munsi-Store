@@ -383,27 +383,35 @@ export async function saveProductImageBlobToIndexedDB(
  */
 export async function saveProductImageToIndexedDB(
   productId: string,
-  imageSource: string | Blob
+  imageSource: string | Blob,
+  sourceUrlOverride?: string
 ): Promise<boolean> {
   if (!isIndexedDBSupported() || !productId || !imageSource) return false;
 
+  const cleanOverride =
+    sourceUrlOverride && typeof sourceUrlOverride === 'string' && !sourceUrlOverride.startsWith('blob:')
+      ? sourceUrlOverride.trim()
+      : undefined;
+
   if (imageSource instanceof Blob) {
-    return saveProductImageBlobToIndexedDB(productId, imageSource);
+    return saveProductImageBlobToIndexedDB(productId, imageSource, cleanOverride);
   }
 
   if (typeof imageSource !== 'string' || imageSource.startsWith('blob:')) {
     return false;
   }
 
-  // Already cached for this exact sourceUrl and available in memory
-  if (offlineObjectUrlCache.has(productId) && cachedImageSourceUrlMap.get(productId) === imageSource) {
+  const effectiveSourceUrl = cleanOverride || imageSource;
+
+  // Already cached for this exact effective sourceUrl and available in memory
+  if (offlineObjectUrlCache.has(productId) && cachedImageSourceUrlMap.get(productId) === effectiveSourceUrl) {
     return true;
   }
 
   if (imageSource.startsWith('data:')) {
     const blob = dataUrlToBlob(imageSource);
     if (blob) {
-      return saveProductImageBlobToIndexedDB(productId, blob, imageSource);
+      return saveProductImageBlobToIndexedDB(productId, blob, effectiveSourceUrl);
     }
     return false;
   }
@@ -416,7 +424,7 @@ export async function saveProductImageToIndexedDB(
     try {
       const blob = await urlToBlob(imageSource);
       if (blob) {
-        return await saveProductImageBlobToIndexedDB(productId, blob, imageSource);
+        return await saveProductImageBlobToIndexedDB(productId, blob, effectiveSourceUrl);
       }
     } catch {
       return false;

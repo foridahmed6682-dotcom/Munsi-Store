@@ -140,23 +140,29 @@ export const OfflineProductImage: React.FC<OfflineProductImageProps> = ({
   ) || '';
 
   const cachedSource = productId ? getCachedImageSourceUrl(productId) : undefined;
+  const isInlineDataUpdate = Boolean(rawUrl.startsWith('data:') && cachedSource !== rawUrl);
   const sourceChangedWhileOnline =
     Boolean(isOnline && rawUrl && cachedSource && cachedSource !== rawUrl);
 
-  // Blob-first strategy: use local binary Blob whenever valid; only try rawUrl once IndexedDB lookup has finished while online
+  // Blob-first strategy: use local binary Blob whenever valid, EXCEPT when rawUrl is a newly updated inline data: URL or updated remote URL
   const candidates: string[] = [];
-  if (sourceChangedWhileOnline && idbChecked) {
+  if (isInlineDataUpdate) {
+    candidates.push(rawUrl);
+    if (candidateBlob) candidates.push(candidateBlob);
+  } else if (sourceChangedWhileOnline && idbChecked) {
     if (rawUrl) candidates.push(rawUrl);
     if (candidateBlob) candidates.push(candidateBlob);
   } else {
     if (candidateBlob) candidates.push(candidateBlob);
-    if (isOnline && idbChecked && rawUrl) candidates.push(rawUrl);
+    if (rawUrl && (isOnline || rawUrl.startsWith('data:')) && idbChecked) {
+      candidates.push(rawUrl);
+    }
   }
 
   const activeSrc = candidates.find((src) => src && !failedSrcs.includes(src)) || '';
 
   const handleImgLoad = () => {
-    if (productId && rawUrl && activeSrc === rawUrl && isOnline) {
+    if (productId && rawUrl && activeSrc === rawUrl && (isOnline || rawUrl.startsWith('data:'))) {
       saveProductImageToIndexedDB(productId, rawUrl).catch(() => {});
     }
   };

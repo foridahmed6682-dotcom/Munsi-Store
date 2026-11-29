@@ -637,39 +637,63 @@ export function mergeLocalAndCloud<T extends Record<string, any>>(
 
         const isCleanUrl = (u: any) =>
           typeof u === 'string' &&
-          u.length > 0 &&
+          u.trim().length > 0 &&
           !u.startsWith('blob:') &&
           (u.startsWith('http') || u.startsWith('/uploads/') || u.startsWith('data:'));
 
+        const isPlaceholderImg = (u: any) =>
+          typeof u === 'string' && u.includes('photo-1542838132-92c53300491e');
+
+        const localImg = isCleanUrl(local.imageUrl) ? local.imageUrl.trim() : '';
+        const remoteImg = isCleanUrl(item.imageUrl) ? item.imageUrl.trim() : '';
+        const isStrictlyLocalNewer = isLocalPending || (localTime > 0 && localTime > remoteTime);
+        const isStrictlyRemoteNewer = !isLocalPending && remoteTime > localTime;
+
         let bestImage = '';
         if (localWins) {
-          if (isCleanUrl(local.imageUrl)) {
-            bestImage = local.imageUrl;
-          } else if (local.imageUrl === '') {
-            // Respect explicit local image removal
+          if (localImg && !isPlaceholderImg(localImg)) {
+            bestImage = localImg;
+          } else if (remoteImg && !isPlaceholderImg(remoteImg) && !isStrictlyLocalNewer) {
+            // Equal timestamp (or mirror vs Firestore doc): never let '' or generic placeholder overwrite a real image
+            bestImage = remoteImg;
+          } else if (localImg) {
+            bestImage = localImg;
+          } else if (local.imageUrl === '' && isStrictlyLocalNewer) {
+            // Respect explicit strictly-newer/pending local image removal
             bestImage = '';
-          } else if (isCleanUrl(item.imageUrl)) {
-            bestImage = item.imageUrl;
+          } else if (remoteImg) {
+            bestImage = remoteImg;
           }
         } else {
-          if (isCleanUrl(item.imageUrl)) {
-            bestImage = item.imageUrl;
-          } else if (!item.imageUrl && typeof local.imageUrl === 'string' && local.imageUrl.startsWith('data:')) {
-            // Preserve local offline high-res data URL only when cloud catalog stripped it to stay < 1MB
-            bestImage = local.imageUrl;
+          if (remoteImg && !isPlaceholderImg(remoteImg)) {
+            bestImage = remoteImg;
+          } else if (localImg && !isPlaceholderImg(localImg) && !isStrictlyRemoteNewer) {
+            // Equal timestamp: prefer real non-placeholder image over '' or generic placeholder
+            bestImage = localImg;
+          } else if (remoteImg) {
+            bestImage = remoteImg;
+          } else if (!remoteImg && localImg.startsWith('data:')) {
+            // Preserve local inline data URL if remote catalog stripped it to save space
+            bestImage = localImg;
           } else {
             bestImage = '';
           }
         }
 
-        map.set(key, {
+        const mergedItem: any = {
           ...base,
           ...winner,
           ...('imageUrl' in item || 'imageUrl' in local ? { imageUrl: bestImage } : {}),
           _isOfflinePending: isLocalPending,
-        });
+        };
+        if (bestImage !== (local.imageUrl || '')) {
+          delete mergedItem._offlineBlobUrl;
+        }
+        map.set(key, mergedItem);
       } else {
-        map.set(key, { ...item, _isOfflinePending: false });
+        const cleanRemote: any = { ...item, _isOfflinePending: false };
+        delete cleanRemote._offlineBlobUrl;
+        map.set(key, cleanRemote);
       }
     }
 
@@ -724,18 +748,23 @@ export async function writeFirestoreCatalogDirect(catalogKey: string, items: any
   if (!items || !Array.isArray(items)) return false;
 
   const performWrite = async (itemsToWrite: any[]): Promise<boolean> => {
-    // Protect against Firestore 1MB single-document limit (1,048,576 bytes)
-    let sanitized = itemsToWrite;
-    if (catalogKey === 'products') {
-      sanitized = itemsToWrite.map((item) => {
+    // Strip ephemeral client blob URLs first, and only compact large inline data: images if near Firestore's 1MB limit
+    let sanitized = itemsToWrite.map((item) => {
+      if (!item || typeof item !== 'object') return item;
+      const { _offlineBlobUrl: _discarded, ...rest } = item;
+      return rest;
+    });
+
+    let serialized = JSON.stringify(sanitized);
+    if (catalogKey === 'products' && serialized.length > 750_000) {
+      sanitized = sanitized.map((item) => {
         if (item && typeof item.imageUrl === 'string' && item.imageUrl.startsWith('data:')) {
           return { ...item, imageUrl: '' };
         }
         return item;
       });
+      serialized = JSON.stringify(sanitized);
     }
-
-    const serialized = JSON.stringify(sanitized);
     const nowIso = new Date().toISOString();
 
     try {
@@ -797,14 +826,20 @@ export async function writeFirestoreCatalogDirect(catalogKey: string, items: any
 
 export async function upsertItemInFirebaseCatalog(catalogKey: string, item: any, idField = 'id', immediate = false): Promise<boolean> {
   if (!item || !item[idField] || isFirestoreWriteQuotaExhausted()) return false;
-  const localList = getLocalCatalogFallback(catalogKey);
-  const current = localList.length > 0 ? [...localList] : await readFirestoreCatalogDirect<any>(catalogKey);
-  const keyVal = String(item[idField]).toLowerCase();
+  const stripEphemeral = (entry: any) => {
+    if (!entry || typeof entry !== 'object') return entry;
+    const { _offlineBlobUrl: _discarded, ...rest } = entry;
+    return rest;
+  };
+  const localList = getLocalCatalogFallback(catalogKey).map(stripEphemeral);
+  const current = localList.length > 0 ? [...localList] : (await readFirestoreCatalogDirect<any>(catalogKey)).map(stripEphemeral);
+  const cleanItem = stripEphemeral(item);
+  const keyVal = String(cleanItem[idField]).toLowerCase();
   const idx = current.findIndex((x) => x && String(x[idField]).toLowerCase() === keyVal);
   if (idx >= 0) {
-    current[idx] = { ...current[idx], ...item };
+    current[idx] = { ...current[idx], ...cleanItem };
   } else {
-    current.unshift(item);
+    current.unshift(cleanItem);
   }
   return await writeFirestoreCatalogDirect(catalogKey, current, immediate);
 }

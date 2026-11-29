@@ -181,11 +181,20 @@ async function writeFirestoreCatalogViaPatch(catalogKey: string, items: any): Pr
   if (isServerFirestoreWriteQuotaExhausted()) return;
   const baseUrl = `https://firestore.googleapis.com/v1/projects/${fbConfig.projectId}/databases/${fbConfig.firestoreDatabaseId}/documents`;
   try {
-    let serialized = JSON.stringify(items);
+    const sanitizeProductForCatalog = (item: any) => {
+      if (!item || typeof item !== 'object') return item;
+      const { _offlineBlobUrl, ...rest } = item;
+      return rest;
+    };
+
+    const rawItems = catalogKey === 'products' && Array.isArray(items)
+      ? items.map(sanitizeProductForCatalog)
+      : items;
+    let serialized = JSON.stringify(rawItems);
     // Protect against Firestore 1MB (1,048,576 bytes) single-document limit
-    if (serialized.length > 550000 && Array.isArray(items)) {
+    if (serialized.length > 750000 && Array.isArray(rawItems)) {
       if (catalogKey === 'products') {
-        const compacted = items.map((item) => {
+        const compacted = rawItems.map((item) => {
           if (item && typeof item.imageUrl === 'string' && item.imageUrl.startsWith('data:')) {
             return { ...item, imageUrl: '' };
           }
@@ -193,17 +202,18 @@ async function writeFirestoreCatalogViaPatch(catalogKey: string, items: any): Pr
         });
         serialized = JSON.stringify(compacted);
       } else if (catalogKey === 'auto_backup_snapshots') {
-        const compactedSnaps = items.slice(0, 2).map((snap) => ({
+        const compactedSnaps = rawItems.slice(0, 2).map((snap) => ({
           ...snap,
           data: snap?.data
             ? {
                 ...snap.data,
                 products: Array.isArray(snap.data.products)
-                  ? snap.data.products.map((p: any) =>
-                      p && typeof p.imageUrl === 'string' && p.imageUrl.startsWith('data:')
-                        ? { ...p, imageUrl: '' }
-                        : p
-                    )
+                  ? snap.data.products.map((p: any) => {
+                      const cleanP = sanitizeProductForCatalog(p);
+                      return cleanP && typeof cleanP.imageUrl === 'string' && cleanP.imageUrl.startsWith('data:')
+                        ? { ...cleanP, imageUrl: '' }
+                        : cleanP;
+                    })
                   : [],
               }
             : snap?.data,
@@ -292,11 +302,28 @@ function saveServerSnapshots() {
   }
 }
 
+function sanitizeMirrorItem(item: any): any {
+  if (!item || typeof item !== 'object') return item;
+  if ('_offlineBlobUrl' in item) {
+    const { _offlineBlobUrl, ...rest } = item;
+    return rest;
+  }
+  return item;
+}
+
+const GENERIC_PLACEHOLDER_FRAGMENT = 'photo-1542838132-92c53300491e';
+function isGenericPlaceholderImage(url: any): boolean {
+  return typeof url === 'string' && url.includes(GENERIC_PLACEHOLDER_FRAGMENT);
+}
+
 try {
   if (fs.existsSync(DB_MIRROR_FILE)) {
     const raw = fs.readFileSync(DB_MIRROR_FILE, 'utf-8');
     const parsed = JSON.parse(raw);
     serverDbMirror = { ...serverDbMirror, ...parsed };
+    if (Array.isArray(serverDbMirror.products)) {
+      serverDbMirror.products = serverDbMirror.products.map(sanitizeMirrorItem);
+    }
   }
 } catch (err) {
   console.warn('Could not read server DB mirror file:', err);
@@ -305,30 +332,10 @@ try {
 function saveServerDbMirror() {
   try {
     serverDbMirror.updatedAt = new Date().toISOString();
-    const publicSeedPath = path.join(process.cwd(), 'public', 'database_seed_mirror.json');
-    if (fs.existsSync(publicSeedPath)) {
-      try {
-        const existing = JSON.parse(fs.readFileSync(publicSeedPath, 'utf-8'));
-        if (Array.isArray(existing?.products)) {
-          const imgMap = new Map<string, string>();
-          for (const ep of existing.products) {
-            if (ep?.id && ep?.imageUrl && (ep.imageUrl.startsWith('data:image') || ep.imageUrl.startsWith('http') || ep.imageUrl.startsWith('/uploads/'))) {
-              imgMap.set(ep.id, ep.imageUrl);
-            }
-          }
-          if (imgMap.size > 0 && Array.isArray(serverDbMirror.products)) {
-            for (const sp of serverDbMirror.products) {
-              // Only assign fallback image if product has NO image at all
-              if (!sp.imageUrl && imgMap.has(sp.id)) {
-                sp.imageUrl = imgMap.get(sp.id);
-              }
-            }
-          }
-        }
-      } catch {
-        // ignore
-      }
+    if (Array.isArray(serverDbMirror.products)) {
+      serverDbMirror.products = serverDbMirror.products.map(sanitizeMirrorItem);
     }
+    const publicSeedPath = path.join(process.cwd(), 'public', 'database_seed_mirror.json');
     fs.writeFileSync(DB_MIRROR_FILE, JSON.stringify(serverDbMirror, null, 2));
     fs.writeFileSync(publicSeedPath, JSON.stringify(serverDbMirror));
   } catch (err) {
@@ -438,20 +445,54 @@ async function bootstrapServerMirrorFromFirestore() {
 
     const cloudProds = parseCatalogNullable(prodCatalog);
     if (cloudProds !== null) {
-      const prevProdMap = new Map((serverDbMirror.products || []).map((p: any) => [String(p?.id || ''), p]));
-      const reconciledProds = cloudProds.map((cp: any) => {
-        if (cp && !cp.imageUrl && cp.id) {
+      const prevProdMap = new Map((serverDbMirror.products || []).map((p: any) => [String(p?.id || ''), sanitizeMirrorItem(p)]));
+      const missingImageProds: any[] = [];
+      const reconciledProds = cloudProds.map((rawCp: any) => {
+        const cp = sanitizeMirrorItem(rawCp);
+        if (cp && cp.id) {
           const prev = prevProdMap.get(String(cp.id));
-          if (prev?.imageUrl && (prev.imageUrl.startsWith('data:') || prev.imageUrl.startsWith('/uploads/'))) {
-            return { ...cp, imageUrl: prev.imageUrl };
+          if (!cp.imageUrl || isGenericPlaceholderImage(cp.imageUrl)) {
+            if (prev?.imageUrl && !isGenericPlaceholderImage(prev.imageUrl) && (prev.imageUrl.startsWith('data:') || prev.imageUrl.startsWith('/uploads/') || prev.imageUrl.startsWith('http'))) {
+              // Only adopt prev image automatically if it's real (never re-inject generic placeholder over an edited image)
+              if (!cp.imageUrl && (prev.imageUrl.startsWith('data:') || prev.imageUrl.startsWith('/uploads/'))) {
+                return { ...cp, imageUrl: prev.imageUrl };
+              }
+            }
+            if (!cp.imageUrl) {
+              missingImageProds.push(cp);
+            }
           }
         }
         return cp;
       });
+
+      // Recover real uploaded/data images stored on individual Firestore products/{id} docs when catalog stripped them
+      if (missingImageProds.length > 0 && !isServerFirestoreReadQuotaExhausted()) {
+        const toRecover = missingImageProds.slice(0, 20);
+        const recoveredDocs = await Promise.all(
+          toRecover.map((p) => readFirestoreDocViaPatch(`products/${p.id}`).catch(() => null))
+        );
+        const recoveredMap = new Map<string, string>();
+        toRecover.forEach((p, idx) => {
+          const docData = recoveredDocs[idx];
+          if (docData && typeof docData.imageUrl === 'string' && docData.imageUrl && !isGenericPlaceholderImage(docData.imageUrl)) {
+            recoveredMap.set(String(p.id), docData.imageUrl);
+          }
+        });
+        if (recoveredMap.size > 0) {
+          for (let i = 0; i < reconciledProds.length; i++) {
+            const p = reconciledProds[i];
+            if (p?.id && !p.imageUrl && recoveredMap.has(String(p.id))) {
+              reconciledProds[i] = { ...p, imageUrl: recoveredMap.get(String(p.id)) };
+            }
+          }
+        }
+      }
+
       serverDbMirror.products = filterTombstoned(reconciledProds, 'products', 'id');
       changed = true;
     } else {
-      serverDbMirror.products = filterTombstoned(serverDbMirror.products, 'products', 'id');
+      serverDbMirror.products = filterTombstoned((serverDbMirror.products || []).map(sanitizeMirrorItem), 'products', 'id');
     }
 
     const cloudShops = parseCatalogNullable(shopCatalog);
@@ -523,12 +564,35 @@ function getItemTimestampMs(item: any): number {
   return 0;
 }
 
+function mergeProductImageFields(prev: any, incoming: any, incomingWins: boolean): Record<string, any> {
+  if (!('imageUrl' in (prev || {})) && !('imageUrl' in (incoming || {}))) {
+    return {};
+  }
+  const prevImg = typeof prev?.imageUrl === 'string' && !prev.imageUrl.startsWith('blob:') ? prev.imageUrl : '';
+  const incImg = typeof incoming?.imageUrl === 'string' && !incoming.imageUrl.startsWith('blob:') ? incoming.imageUrl : '';
+  const prevReal = Boolean(prevImg && !isGenericPlaceholderImage(prevImg));
+  const incReal = Boolean(incImg && !isGenericPlaceholderImage(incImg));
+  const prevTime = getItemTimestampMs(prev);
+  const incTime = getItemTimestampMs(incoming);
+
+  if (incomingWins) {
+    if (incReal) return { imageUrl: incImg };
+    if (incImg === '' && prevReal && incTime === prevTime) return { imageUrl: prevImg };
+    if (incImg === '' && prevImg.startsWith('data:') && incTime === prevTime) return { imageUrl: prevImg };
+    if (isGenericPlaceholderImage(incImg) && prevReal && incTime <= prevTime) return { imageUrl: prevImg };
+    return { imageUrl: incImg };
+  }
+  if (prevReal) return { imageUrl: prevImg };
+  return { imageUrl: prevImg || incImg };
+}
+
 function upsertById(
   list: any[],
-  item: any,
+  rawItem: any,
   idField = 'id',
   colTombstones?: Record<string, number>
 ): any[] {
+  const item = sanitizeMirrorItem(rawItem);
   if (!item || !item[idField]) return list;
   const key = String(item[idField]);
   const delMs = Number(colTombstones?.[key] || 0);
@@ -538,13 +602,13 @@ function upsertById(
   }
   const idx = list.findIndex((x) => x && x[idField] === item[idField]);
   if (idx >= 0) {
-    const prev = list[idx];
+    const prev = sanitizeMirrorItem(list[idx]);
     const prevTime = getItemTimestampMs(prev);
     if (prevTime > 0 && nextTime < prevTime) {
       return list;
     }
     const next = [...list];
-    next[idx] = { ...prev, ...item };
+    next[idx] = { ...prev, ...item, ...mergeProductImageFields(prev, item, true) };
     return next;
   }
   return [item, ...list];
@@ -558,7 +622,8 @@ function mergeArrayById(
 ): any[] {
   if (!Array.isArray(incoming) || incoming.length === 0) return existing;
   const map = new Map<string, any>();
-  existing.forEach((item) => {
+  existing.forEach((raw) => {
+    const item = sanitizeMirrorItem(raw);
     if (item && item[idField]) {
       const key = String(item[idField]);
       const delMs = Number(colTombstones?.[key] || 0);
@@ -567,7 +632,8 @@ function mergeArrayById(
       }
     }
   });
-  incoming.forEach((item) => {
+  incoming.forEach((raw) => {
+    const item = sanitizeMirrorItem(raw);
     if (item && item[idField]) {
       const key = String(item[idField]);
       const delMs = Number(colTombstones?.[key] || 0);
@@ -584,7 +650,7 @@ function mergeArrayById(
       if (prevTime > 0 && nextTime < prevTime) {
         return; // Keep newer edited record
       }
-      map.set(key, { ...prev, ...item });
+      map.set(key, { ...prev, ...item, ...mergeProductImageFields(prev, item, true) });
     }
   });
   return Array.from(map.values());
@@ -803,7 +869,7 @@ async function startServer() {
       const targetPath = path.join(UPLOADS_DIR, finalFileName);
 
       fs.writeFileSync(targetPath, Buffer.from(base64Data, 'base64'));
-      const publicUrl = `/uploads/${finalFileName}`;
+      const publicUrl = `/uploads/${finalFileName}?v=${Date.now()}`;
       return res.json({ success: true, url: publicUrl });
     } catch (err: any) {
       console.warn('⚠️ Server image save failed:', err);
@@ -958,12 +1024,18 @@ async function startServer() {
 
           if (col === 'products') {
             const oldProdMap = new Map(
-              (serverDbMirror.products || []).map((p: any) => [String(p?.id || ''), p])
+              (serverDbMirror.products || []).map((p: any) => [String(p?.id || ''), sanitizeMirrorItem(p)])
             );
-            serverDbMirror.products = incoming.map((p: any) => {
-              if (p && p.imageUrl === undefined && p.id && oldProdMap.has(String(p.id))) {
+            serverDbMirror.products = incoming.map((rawP: any) => {
+              const p = sanitizeMirrorItem(rawP);
+              if (p && p.id && oldProdMap.has(String(p.id))) {
                 const prev = oldProdMap.get(String(p.id));
-                if (prev?.imageUrl) return { ...p, imageUrl: prev.imageUrl };
+                if (p.imageUrl === undefined && prev?.imageUrl) {
+                  return { ...p, imageUrl: prev.imageUrl };
+                }
+                if (p.imageUrl === '' && prev?.imageUrl && !isGenericPlaceholderImage(prev.imageUrl) && getItemTimestampMs(p) <= getItemTimestampMs(prev)) {
+                  return { ...p, imageUrl: prev.imageUrl };
+                }
               }
               return p;
             });

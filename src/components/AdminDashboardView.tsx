@@ -89,7 +89,7 @@ import {
   getLocalDateISO
 } from '../lib/storage';
 import { uploadImageToCloudStorage, isCloudStorageUrl } from '../lib/cloudStorage';
-import { getIndexedDBStats, clearAllIndexedDBData } from '../lib/indexedDb';
+import { getIndexedDBStats, clearAllIndexedDBData, saveProductImageToIndexedDB } from '../lib/indexedDb';
 import { AddShopModal } from './AddShopModal';
 import { ProductImageLightboxModal } from './ProductImageLightboxModal';
 import {
@@ -571,6 +571,18 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [prodImageUrl, setProdImageUrl] = useState('');
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [lightboxProduct, setLightboxProduct] = useState<Product | null>(null);
+  const draftProductIdRef = useRef<string>('');
+  const isProductModalOpenRef = useRef<boolean>(false);
+  const pendingImageUploadRef = useRef<{
+    productId: string;
+    dataUrl: string;
+    promise: Promise<string>;
+    resolvedUrl?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    isProductModalOpenRef.current = isProductModalOpen;
+  }, [isProductModalOpen]);
 
   const handleImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -582,24 +594,46 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     try {
       const compressedDataUrl = await processImageFile(file, 400, 28 * 1024);
       const kb = Math.max(1, Math.round((compressedDataUrl.length * 0.75) / 1024));
-      
+      const targetId = editingProduct?.id || draftProductIdRef.current || `prod-${Date.now()}`;
+      draftProductIdRef.current = targetId;
+
+      await saveProductImageToIndexedDB(targetId, compressedDataUrl).catch(() => {});
+
       // Set image preview IMMEDIATELY so the user is never stuck on "প্রসেসিং হচ্ছে..."
       setProdImageUrl(compressedDataUrl);
       setIsUploadingImage(false);
       showToast(`ছবি সফলভাবে প্রস্তুত! সাইজ মাত্র ${kb} KB (ডাটা সাশ্রয়ী)`, 'success');
 
-      // Attempt background cloud upload without blocking user UI
-      const targetId = editingProduct?.id || `prod-${Date.now()}`;
-      uploadImageToCloudStorage(compressedDataUrl, 'products', targetId)
+      // Non-blocking background cloud upload tracked via ref so Save can await or patch safely
+      const uploadPromise = uploadImageToCloudStorage(compressedDataUrl, 'products', targetId)
         .then((cloudUrl) => {
           if (isCloudStorageUrl(cloudUrl)) {
-            setProdImageUrl(cloudUrl);
-            showToast('ছবি Firebase Cloud Storage-এ আপলোড সম্পন্ন! (লিংক সংরক্ষিত)', 'success');
+            if (
+              pendingImageUploadRef.current &&
+              pendingImageUploadRef.current.productId === targetId &&
+              pendingImageUploadRef.current.dataUrl === compressedDataUrl
+            ) {
+              pendingImageUploadRef.current.resolvedUrl = cloudUrl;
+            }
+            if (isProductModalOpenRef.current && draftProductIdRef.current === targetId) {
+              setProdImageUrl((prev) => (prev === compressedDataUrl ? cloudUrl : prev));
+              showToast('ছবি সার্ভারে আপলোড সম্পন্ন! (লিংক সংরক্ষিত)', 'success');
+            } else {
+              const latestSaved = getProducts().find((p) => p.id === targetId);
+              if (latestSaved && latestSaved.imageUrl === compressedDataUrl) {
+                onUpdateProduct({ ...latestSaved, imageUrl: cloudUrl });
+              }
+            }
           }
+          return cloudUrl;
         })
-        .catch(() => {
-          // Compressed Data URL is already saved, lightweight (<28 KB), and safe for Firestore
-        });
+        .catch(() => compressedDataUrl);
+
+      pendingImageUploadRef.current = {
+        productId: targetId,
+        dataUrl: compressedDataUrl,
+        promise: uploadPromise,
+      };
     } catch (err: any) {
       showToast(err?.message || 'ছবি প্রসেস করতে সমস্যা হয়েছে', 'error');
       setIsUploadingImage(false);
@@ -1159,7 +1193,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   };
 
   // Product Submit
-  const handleProductSubmit = (e: React.FormEvent) => {
+  const handleProductSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setProductFormError(null);
     if (isUploadingImage) {
@@ -1207,6 +1241,32 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       piecesNum = 1;
     }
 
+    const submittingProdId = editingProduct?.id || draftProductIdRef.current || `prod-${Date.now()}`;
+    let finalImageUrl = prodImageUrl.trim();
+    const pendingUpload = pendingImageUploadRef.current;
+    if (
+      finalImageUrl.startsWith('data:') &&
+      pendingUpload &&
+      pendingUpload.productId === submittingProdId &&
+      pendingUpload.dataUrl === finalImageUrl
+    ) {
+      if (pendingUpload.resolvedUrl && isCloudStorageUrl(pendingUpload.resolvedUrl)) {
+        finalImageUrl = pendingUpload.resolvedUrl;
+      } else if (typeof navigator === 'undefined' || navigator.onLine) {
+        const uploadedUrl = await Promise.race([
+          pendingUpload.promise.catch(() => ''),
+          new Promise<string>((resolve) => setTimeout(() => resolve(''), 2500)),
+        ]);
+        if (isCloudStorageUrl(uploadedUrl)) {
+          finalImageUrl = uploadedUrl;
+        }
+      }
+    }
+
+    if (finalImageUrl) {
+      saveProductImageToIndexedDB(submittingProdId, finalImageUrl).catch(() => {});
+    }
+
     if (editingProduct) {
       const updated: Product = {
         ...editingProduct,
@@ -1226,13 +1286,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         tradeOfferDesc: prodTradeOffer.trim() || '',
         allowedWeights: prodAllowedWeights.trim() || undefined,
         isFlashSale: prodIsFlashSale,
-        imageUrl: prodImageUrl.trim() || editingProduct.imageUrl || '',
+        imageUrl: finalImageUrl,
       };
       onUpdateProduct(updated);
       showToast(`'${cleanBangla}' পণ্যের তথ্য আপডেট করা হয়েছে`, 'success');
     } else {
       const newProduct: Product = {
-        id: `prod-${Date.now()}`,
+        id: submittingProdId,
         name: cleanEng,
         banglaName: cleanBangla,
         sku: prodSku.trim() || `SKU-${Date.now().toString().slice(-5)}`,
@@ -1248,9 +1308,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         tradeOfferDesc: prodTradeOffer.trim() || '',
         allowedWeights: prodAllowedWeights.trim() || undefined,
         isFlashSale: prodIsFlashSale,
-        imageUrl:
-          prodImageUrl.trim() ||
-          'https://images.unsplash.com/photo-1542838132-92c53300491e?w=500&auto=format&fit=crop&q=80',
+        imageUrl: finalImageUrl,
       };
       onAddProduct(newProduct);
       setProductSearch('');
@@ -1259,6 +1317,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       showToast(`নতুন পণ্য '${cleanBangla}' সফলভাবে আপলোড করা হয়েছে!`, 'success');
     }
 
+    isProductModalOpenRef.current = false;
     setIsProductModalOpen(false);
     setEditingProduct(null);
     setProdName('');
@@ -1279,6 +1338,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   };
 
   const openCreateProductModal = () => {
+    draftProductIdRef.current = `prod-${Date.now()}`;
+    pendingImageUploadRef.current = null;
+    isProductModalOpenRef.current = true;
     setEditingProduct(null);
     setProdName('');
     setProdBanglaName('');
@@ -1303,6 +1365,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   };
 
   const openEditProductModal = (prod: Product) => {
+    draftProductIdRef.current = prod.id;
+    pendingImageUploadRef.current = null;
+    isProductModalOpenRef.current = true;
     setEditingProduct(prod);
     setProdName(prod.name || '');
     setProdBanglaName(prod.banglaName || '');

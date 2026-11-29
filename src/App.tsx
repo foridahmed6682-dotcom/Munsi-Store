@@ -571,7 +571,8 @@ export default function App() {
         return 0;
       };
 
-      const cleanImg = (u: any): string => (typeof u === 'string' && !u.startsWith('blob:') ? u : '');
+      const cleanImg = (u: any): string => (typeof u === 'string' && !u.startsWith('blob:') ? u.trim() : '');
+      const isPlaceholderImg = (u: string): boolean => u.includes('photo-1542838132-92c53300491e');
 
       const map = new Map<string, T>();
       const localMap = new Map<string, T>();
@@ -606,27 +607,58 @@ export default function App() {
 
           const remoteImage = cleanImg(remoteItem.imageUrl);
           const localImage = cleanImg(localItem.imageUrl);
+          const isStrictlyLocalNewer = isLocalPending || (localTime > 0 && localTime > remoteTime);
+          const isStrictlyRemoteNewer = !isLocalPending && remoteTime > localTime;
 
           let validImage = '';
           if (localWins) {
-            validImage = localImage;
+            if (localImage && !isPlaceholderImg(localImage)) {
+              validImage = localImage;
+            } else if (remoteImage && !isPlaceholderImg(remoteImage) && !isStrictlyLocalNewer) {
+              validImage = remoteImage;
+            } else if (localImage) {
+              validImage = localImage;
+            } else if (localImage === '' && isStrictlyLocalNewer) {
+              validImage = '';
+            } else if (remoteImage) {
+              validImage = remoteImage;
+            }
           } else {
-            // When remote wins, keep local base64 image ONLY if remote stripped large inline data: URL
-            validImage = remoteImage || (localImage.startsWith('data:') ? localImage : '');
+            if (remoteImage && !isPlaceholderImg(remoteImage)) {
+              validImage = remoteImage;
+            } else if (localImage && !isPlaceholderImg(localImage) && !isStrictlyRemoteNewer) {
+              validImage = localImage;
+            } else if (remoteImage) {
+              validImage = remoteImage;
+            } else if (localImage.startsWith('data:')) {
+              validImage = localImage;
+            } else {
+              validImage = '';
+            }
           }
 
-          const preservedOfflineBlob = getCachedOfflineObjectUrl(key) || localItem._offlineBlobUrl;
+          const preservedOfflineBlob =
+            validImage && validImage === localImage
+              ? getCachedOfflineObjectUrl(key) || localItem._offlineBlobUrl
+              : getCachedOfflineObjectUrl(key);
 
-          map.set(key, {
+          const mergedObj: any = {
             ...base,
             ...winner,
             ...('imageUrl' in remoteItem || 'imageUrl' in localItem ? { imageUrl: validImage } : {}),
-            ...(preservedOfflineBlob ? { _offlineBlobUrl: preservedOfflineBlob } : {}),
             _isOfflinePending: isLocalPending,
-          });
+          };
+          if (preservedOfflineBlob && validImage) {
+            mergedObj._offlineBlobUrl = preservedOfflineBlob;
+          } else {
+            delete mergedObj._offlineBlobUrl;
+          }
+          map.set(key, mergedObj);
         } else {
           const cachedBlob = getCachedOfflineObjectUrl(key);
-          map.set(key, cachedBlob ? { ...remoteItem, _offlineBlobUrl: cachedBlob } : remoteItem);
+          const cleanRemote: any = { ...remoteItem };
+          delete cleanRemote._offlineBlobUrl;
+          map.set(key, cachedBlob && cleanImg(remoteItem.imageUrl) ? { ...cleanRemote, _offlineBlobUrl: cachedBlob } : cleanRemote);
         }
       });
 
@@ -2888,7 +2920,8 @@ export default function App() {
         }
         return 0;
       };
-      const cleanImg = (u: any): string => (typeof u === 'string' && !u.startsWith('blob:') ? u : '');
+      const cleanImg = (u: any): string => (typeof u === 'string' && !u.startsWith('blob:') ? u.trim() : '');
+      const isPlaceholderImg = (u: string): boolean => u.includes('photo-1542838132-92c53300491e');
 
       const mergeList = <T extends Record<string, any>>(a: T[], b: T[], c: T[], del: Set<string>, idKey = 'id'): T[] => {
         const map = new Map<string, T>();
@@ -2898,7 +2931,9 @@ export default function App() {
             if (!k || del.has(k) || isEntityPendingDelete(k)) continue;
             const prev = map.get(k);
             if (!prev) {
-              map.set(k, item);
+              const cleanFirst: any = { ...item };
+              delete cleanFirst._offlineBlobUrl;
+              map.set(k, cleanFirst);
               continue;
             }
             const prevPending = Boolean((prev as any)._isOfflinePending);
@@ -2914,14 +2949,31 @@ export default function App() {
             const itemImg = cleanImg(item.imageUrl);
             const winnerImg = itemWins ? itemImg : prevImg;
             const loserImg = itemWins ? prevImg : itemImg;
-            const finalImg = winnerImg || (loserImg.startsWith('data:') ? loserImg : '');
+            const isStrictlyWinnerNewer = itemWins
+              ? itemPending || itemTime > prevTime
+              : prevPending || prevTime > itemTime;
 
-            map.set(k, {
+            let finalImg = '';
+            if (winnerImg && !isPlaceholderImg(winnerImg)) {
+              finalImg = winnerImg;
+            } else if (loserImg && !isPlaceholderImg(loserImg) && !isStrictlyWinnerNewer) {
+              finalImg = loserImg;
+            } else if (winnerImg) {
+              finalImg = winnerImg;
+            } else if (loserImg.startsWith('data:') && !isStrictlyWinnerNewer) {
+              finalImg = loserImg;
+            } else if (!winnerImg && loserImg && itemTime === prevTime) {
+              finalImg = loserImg;
+            }
+
+            const mergedRow: any = {
               ...base,
               ...winner,
               ...('imageUrl' in prev || 'imageUrl' in item ? { imageUrl: finalImg } : {}),
               _isOfflinePending: prevPending || itemPending,
-            });
+            };
+            delete mergedRow._offlineBlobUrl;
+            map.set(k, mergedRow);
           }
         }
         return Array.from(map.values());
