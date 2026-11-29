@@ -36,6 +36,11 @@ export function createCachedTileLayer(
       const url = this.getTileUrl(coords);
 
       const handleImageLoad = (src: string, isObjectUrl = false, isFallbackAttempt = false) => {
+        if (isFallbackAttempt && !isObjectUrl) {
+          tile.removeAttribute('crossOrigin');
+        } else {
+          tile.setAttribute('crossOrigin', 'anonymous');
+        }
         tile.onload = () => {
           if (isObjectUrl) {
             URL.revokeObjectURL(src);

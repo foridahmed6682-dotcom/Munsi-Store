@@ -339,7 +339,7 @@ export const AdminSodaiStorefrontManager: React.FC<AdminSodaiStorefrontManagerPr
           </p>
         ) : (
           <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
-            {customerOrders.slice(0, 50).map((ord) => {
+            {customerOrders.map((ord) => {
               const isSelected = selectedCustOrderIds.has(ord.id);
               return (
                 <div

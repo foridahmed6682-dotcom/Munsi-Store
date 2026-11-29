@@ -61,6 +61,7 @@ export const ShopsListView: React.FC<ShopsListViewProps> = ({
 }) => {
   const [search, setSearch] = useState('');
   const [selectedRoute, setSelectedRoute] = useState('all');
+  const [dueFilter, setDueFilter] = useState<'ALL' | 'DUE' | 'PAID'>('ALL');
   const [dateFilter, setDateFilter] = useState('');
   const [editingShop, setEditingShop] = useState<Shop | null>(null);
   const [selectedShopIds, setSelectedShopIds] = useState<Set<string>>(new Set());
@@ -108,7 +109,7 @@ export const ShopsListView: React.FC<ShopsListViewProps> = ({
       `আসসালামু আলাইকুম, *${shop.name}* (${shop.ownerName || 'প্রোপ্রাইটর'})`,
       `*${biz.banglaName}* এর পক্ষ থেকে শুভেচ্ছা।`,
       `---------------------------------`,
-      `আপনার দোকানের বর্তমান বকেয়া হিসাব: *৳${shop.previousDue.toLocaleString()}*`,
+      `আপনার দোকানের বর্তমান বকেয়া হিসাব: *৳${(Number(shop.previousDue) || 0).toLocaleString()}*`,
       shop.lastVisitDate ? `সর্বশেষ লেনদেন/ভিজিট: ${shop.lastVisitDate}` : '',
       `---------------------------------`,
       `অনুগ্রহ করে সুবিধাজনক সময়ে অথবা আমাদের ডিএসআর (DSR) ভিজিটের সময় বকেয়া পরিশোধ করার অনুরোধ করা হলো।`,
@@ -128,22 +129,30 @@ export const ShopsListView: React.FC<ShopsListViewProps> = ({
   const routes = useMemo(() => {
     const set = new Set<string>();
     if (configuredRoutes && configuredRoutes.length > 0) {
-      configuredRoutes.forEach((r) => set.add(r.banglaName));
+      configuredRoutes.forEach((r) => {
+        if (r?.banglaName?.trim()) set.add(r.banglaName.trim());
+      });
     }
     shops.forEach((s) => {
-      if (s.routeArea) set.add(s.routeArea);
+      if (s?.routeArea?.trim()) set.add(s.routeArea.trim());
     });
     return Array.from(set);
   }, [shops, configuredRoutes]);
 
-  const filteredShops = useMemo(() => {
+  const baseMatchedShops = useMemo(() => {
+    const q = (search || '').trim().toLowerCase();
+    const selRoute = selectedRoute.trim();
     return shops.filter((s) => {
-      const matchRoute = selectedRoute === 'all' || s.routeArea === selectedRoute;
+      if (!s) return false;
+      const sRoute = (s.routeArea || '').trim();
+      const matchRoute = selectedRoute === 'all' || sRoute === selRoute;
       const matchText =
-        s.name.toLowerCase().includes(search.toLowerCase()) ||
-        s.ownerName.toLowerCase().includes(search.toLowerCase()) ||
-        s.phone.includes(search) ||
-        s.address.toLowerCase().includes(search.toLowerCase());
+        q === '' ||
+        (s.name || '').toLowerCase().includes(q) ||
+        (s.ownerName || '').toLowerCase().includes(q) ||
+        (s.phone || '').includes(q) ||
+        (s.address || '').toLowerCase().includes(q) ||
+        sRoute.toLowerCase().includes(q);
 
       let matchDate = true;
       if (dateFilter) {
@@ -154,8 +163,27 @@ export const ShopsListView: React.FC<ShopsListViewProps> = ({
     });
   }, [shops, selectedRoute, search, dateFilter]);
 
+  const dueCounts = useMemo(() => {
+    let due = 0;
+    let paid = 0;
+    baseMatchedShops.forEach((s) => {
+      if ((Number(s.previousDue) || 0) > 0) due += 1;
+      else paid += 1;
+    });
+    return { all: baseMatchedShops.length, due, paid };
+  }, [baseMatchedShops]);
+
+  const filteredShops = useMemo(() => {
+    return baseMatchedShops.filter((s) => {
+      const due = Number(s.previousDue) || 0;
+      if (dueFilter === 'DUE') return due > 0;
+      if (dueFilter === 'PAID') return due <= 0;
+      return true;
+    });
+  }, [baseMatchedShops, dueFilter]);
+
   const totalMarketDue = useMemo(() => {
-    return shops.reduce((sum, s) => sum + s.previousDue, 0);
+    return shops.reduce((sum, s) => sum + (Number(s.previousDue) || 0), 0);
   }, [shops]);
 
   const handleDueSubmit = (e: React.FormEvent) => {
@@ -256,6 +284,43 @@ export const ShopsListView: React.FC<ShopsListViewProps> = ({
             )}
           </div>
         </div>
+
+        {/* Due Filter Chips */}
+        <div className="flex items-center gap-1.5 text-xs shrink-0 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setDueFilter('ALL')}
+            className={`px-2.5 py-1.5 rounded-xl font-bold transition-colors cursor-pointer ${
+              dueFilter === 'ALL'
+                ? 'bg-neutral-900 text-white'
+                : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200'
+            }`}
+          >
+            সব ({dueCounts.all})
+          </button>
+          <button
+            type="button"
+            onClick={() => setDueFilter('DUE')}
+            className={`px-2.5 py-1.5 rounded-xl font-bold transition-colors cursor-pointer ${
+              dueFilter === 'DUE'
+                ? 'bg-rose-600 text-white'
+                : 'bg-rose-50 text-rose-700 hover:bg-rose-100'
+            }`}
+          >
+            বকেয়া রয়েছে ({dueCounts.due})
+          </button>
+          <button
+            type="button"
+            onClick={() => setDueFilter('PAID')}
+            className={`px-2.5 py-1.5 rounded-xl font-bold transition-colors cursor-pointer ${
+              dueFilter === 'PAID'
+                ? 'bg-emerald-600 text-white'
+                : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+            }`}
+          >
+            পরিশোধিত ({dueCounts.paid})
+          </button>
+        </div>
       </div>
 
       {/* Bulk & Select Print Bar for Shops */}
@@ -349,8 +414,15 @@ export const ShopsListView: React.FC<ShopsListViewProps> = ({
       {/* Shops Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
         {filteredShops.map((shop) => {
-          const hasHighDue = shop.previousDue >= 8000;
+          const shopDue = Number(shop.previousDue) || 0;
+          const hasHighDue = shopDue >= 8000;
           const isSelected = selectedShopIds.has(shop.id);
+          const hasExactGps =
+            typeof shop.lat === 'number' &&
+            typeof shop.lng === 'number' &&
+            !isNaN(shop.lat) &&
+            !isNaN(shop.lng) &&
+            (shop.lat !== 0 || shop.lng !== 0);
 
           return (
             <div
@@ -437,11 +509,11 @@ export const ShopsListView: React.FC<ShopsListViewProps> = ({
                       <span>সর্বশেষ ভিজিট: {shop.lastVisitDate}</span>
                     </p>
                   )}
-                  {shop.lat !== undefined && shop.lng !== undefined && (
+                  {hasExactGps && (
                     <div className="flex items-center justify-between gap-1 pt-1 mt-1 border-t border-dashed border-neutral-200 text-[10px]">
                       <span className="text-emerald-700 font-semibold flex items-center gap-1">
                         <MapPin className="w-3 h-3 text-emerald-600" />
-                        জিপিএস: {shop.lat.toFixed(4)}, {shop.lng.toFixed(4)}
+                        জিপিএস: {(shop.lat as number).toFixed(4)}, {(shop.lng as number).toFixed(4)}
                       </span>
                       <a
                         href={`https://www.google.com/maps?q=${shop.lat},${shop.lng}`}
@@ -466,14 +538,14 @@ export const ShopsListView: React.FC<ShopsListViewProps> = ({
                       className={`text-sm sm:text-base font-black font-mono ${
                         hasHighDue
                           ? 'text-rose-600'
-                          : shop.previousDue > 0
+                          : shopDue > 0
                           ? 'text-amber-700'
                           : 'text-emerald-700'
                       }`}
                     >
-                      ৳{shop.previousDue.toLocaleString()}
+                      ৳{shopDue.toLocaleString()}
                     </span>
-                    {shop.previousDue > 0 && (
+                    {shopDue > 0 && (
                       <button
                         type="button"
                         onClick={() => sendWhatsAppDueReminder(shop)}
@@ -484,7 +556,7 @@ export const ShopsListView: React.FC<ShopsListViewProps> = ({
                         <span>তাগাদা</span>
                       </button>
                     )}
-                    {isAdmin && shop.previousDue > 0 && onResetShopDue && (
+                    {isAdmin && shopDue > 0 && onResetShopDue && (
                       <button
                         type="button"
                         onClick={() => onResetShopDue(shop.id)}
@@ -541,7 +613,7 @@ export const ShopsListView: React.FC<ShopsListViewProps> = ({
                   )}
                   <a
                     href={
-                      shop.lat !== undefined && shop.lng !== undefined
+                      hasExactGps
                         ? `https://www.google.com/maps/dir/?api=1&destination=${shop.lat},${shop.lng}&dir_action=navigate`
                         : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(shop.name + ' ' + (shop.address || shop.routeArea || ''))}`
                     }
@@ -618,7 +690,7 @@ export const ShopsListView: React.FC<ShopsListViewProps> = ({
             `---------------------------------`,
             `মোট অর্ডার বিল (${shopOrders.length}টি মেমো): ৳${totalOrderedBilled.toLocaleString()}`,
             `মোট জমা/পরিশোধ: ৳${totalPaidAll.toLocaleString()}`,
-            `*বর্তমান মোট বকেয়া: ৳${currentShop.previousDue.toLocaleString()}*`,
+            `*বর্তমান মোট বকেয়া: ৳${(Number(currentShop.previousDue) || 0).toLocaleString()}*`,
             `---------------------------------`,
             `সাম্প্রতিক লেনদেন:`,
             ...ledgerEntries.slice(0, 8).map(
@@ -682,7 +754,7 @@ export const ShopsListView: React.FC<ShopsListViewProps> = ({
                   <div className="bg-rose-50 border border-rose-200 rounded-xl p-3">
                     <span className="text-[10px] text-rose-800 block">বর্তমান নিট বকেয়া</span>
                     <span className="text-base font-black text-rose-700 font-mono">
-                      ৳{currentShop.previousDue.toLocaleString()}
+                      ৳{(Number(currentShop.previousDue) || 0).toLocaleString()}
                     </span>
                   </div>
                 </div>
@@ -701,7 +773,7 @@ export const ShopsListView: React.FC<ShopsListViewProps> = ({
                       <DollarSign className="w-3.5 h-3.5" />
                       <span>বকেয়া জমা নিন</span>
                     </button>
-                    {currentShop.previousDue > 0 && (
+                    {(Number(currentShop.previousDue) || 0) > 0 && (
                       <button
                         type="button"
                         onClick={() => sendWhatsAppDueReminder(currentShop)}
@@ -781,7 +853,7 @@ export const ShopsListView: React.FC<ShopsListViewProps> = ({
             <div className="bg-rose-50 p-2.5 rounded-xl border border-rose-200 mb-3 text-xs flex justify-between items-center">
               <span className="text-neutral-600 font-medium">বর্তমান মোট বকেয়া:</span>
               <span className="font-bold text-rose-700 text-sm">
-                ৳{collectingShop.previousDue.toLocaleString()}
+                ৳{(Number(collectingShop.previousDue) || 0).toLocaleString()}
               </span>
             </div>
 

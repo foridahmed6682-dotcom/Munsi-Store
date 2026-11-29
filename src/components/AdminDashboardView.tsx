@@ -357,8 +357,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
       if (dueRouteFilter !== 'ALL') {
         const shop = (c.shopId ? shopMap.get(c.shopId) : undefined) || shopMap.get((c.shopName || '').trim().toLowerCase());
-        const shopRouteArea = shop?.routeArea || '';
-        if (shopRouteArea !== dueRouteFilter) return false;
+        const shopRouteArea = (shop?.routeArea || '').trim();
+        if (shopRouteArea !== dueRouteFilter.trim()) return false;
       }
 
       return true;
@@ -428,22 +428,23 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     const q = shopDueSearch.trim().toLowerCase();
     return shops
       .filter((s) => {
-        if (shopDueStatusFilter === 'WITH_DUE' && (s.previousDue || 0) <= 0) return false;
-        if (shopDueStatusFilter === 'ZERO_DUE' && (s.previousDue || 0) > 0) return false;
-        if (shopDueRouteFilter !== 'ALL' && s.routeArea !== shopDueRouteFilter) return false;
+        const due = Number(s.previousDue) || 0;
+        if (shopDueStatusFilter === 'WITH_DUE' && due <= 0) return false;
+        if (shopDueStatusFilter === 'ZERO_DUE' && due > 0) return false;
+        if (shopDueRouteFilter !== 'ALL' && (s.routeArea || '').trim() !== shopDueRouteFilter.trim()) return false;
         if (q) {
           const matchesName = (s.name || '').toLowerCase().includes(q);
           const matchesOwner = (s.ownerName || '').toLowerCase().includes(q);
           const matchesPhone = (s.phone || '').includes(q);
           const matchesRoute = (s.routeArea || '').toLowerCase().includes(q);
-          const matchesDue = String(s.previousDue || 0).includes(q);
+          const matchesDue = String(due).includes(q);
           if (!matchesName && !matchesOwner && !matchesPhone && !matchesRoute && !matchesDue) {
             return false;
           }
         }
         return true;
       })
-      .sort((a, b) => (b.previousDue || 0) - (a.previousDue || 0));
+      .sort((a, b) => (Number(b.previousDue) || 0) - (Number(a.previousDue) || 0));
   }, [shops, shopDueSearch, shopDueRouteFilter, shopDueStatusFilter]);
 
   const toggleSelectShopDue = (id: string) => {
@@ -471,7 +472,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       setSelectedShopDueIds(new Set());
     } else {
       const targetShops = shops.filter((s) => ids.includes(s.id));
-      const totalAmount = targetShops.reduce((sum, s) => sum + (s.previousDue || 0), 0);
+      const totalAmount = targetShops.reduce((sum, s) => sum + (Number(s.previousDue) || 0), 0);
       onRequestDeletePermission?.({
         title: `নির্বাচিত ${ids.length}টি দোকানের বকেয়া বাল্ক ৳০ (শূন্য) করার পারমিশন`,
         itemLabel: `মোট ${ids.length}টি দোকান (বকেয়া: ৳${totalAmount.toLocaleString()})`,
@@ -2064,6 +2065,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 </h3>
                 <p className="text-xs text-neutral-500">
                   এডমিন প্যানেল থেকে সরাসরি যেকোনো মেমো দেখুন, এডিট করুন, হোয়াটসঅ্যাপে পাঠান অথবা ডিলিট করুন
+                  {orders.length > 20 ? ` (এখানে সর্বশেষ ২০টি দেখাচ্ছে — মোট ${orders.length}টি)` : ''}
                 </p>
               </div>
               <div className="flex items-center gap-2 flex-wrap self-start sm:self-auto">
@@ -4285,13 +4287,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         const todayTotal = (dueCollections || []).filter((c) => c && c.date && String(c.date).startsWith(todayStr)).reduce((sum, c) => sum + (Number(c?.amount) || 0), 0);
 
         // Shop Dues calculations
-        const totalMarketDue = shops.reduce((sum, s) => sum + (s.previousDue || 0), 0);
-        const shopsWithDue = shops.filter((s) => (s.previousDue || 0) > 0);
-        const zeroDueShops = shops.filter((s) => (s.previousDue || 0) <= 0);
+        const totalMarketDue = shops.reduce((sum, s) => sum + (Number(s.previousDue) || 0), 0);
+        const shopsWithDue = shops.filter((s) => (Number(s.previousDue) || 0) > 0);
+        const zeroDueShops = shops.filter((s) => (Number(s.previousDue) || 0) <= 0);
 
         const selectedShopDueTotal = filteredShopsForDue
           .filter((s) => selectedShopDueIds.has(s.id))
-          .reduce((sum, s) => sum + (s.previousDue || 0), 0);
+          .reduce((sum, s) => sum + (Number(s.previousDue) || 0), 0);
 
         const selectedAmount = filteredDueCollections
           .filter((c) => selectedDueIds.has(c.id))
@@ -4574,7 +4576,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         <tbody className="divide-y divide-neutral-100 font-medium">
                           {filteredShopsForDue.map((shop, index) => {
                             const isChecked = selectedShopDueIds.has(shop.id);
-                            const hasDue = (shop.previousDue || 0) > 0;
+                            const shopDue = Number(shop.previousDue) || 0;
+                            const hasDue = shopDue > 0;
                             return (
                               <tr
                                 key={shop.id}
@@ -4618,7 +4621,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                                 <td className="p-3 text-right">
                                   {hasDue ? (
                                     <span className="font-mono font-black text-sm text-rose-600 bg-rose-50 px-2.5 py-1 rounded-xl border border-rose-200 inline-block">
-                                      ৳{(shop.previousDue || 0).toLocaleString()}
+                                      ৳{shopDue.toLocaleString()}
                                     </span>
                                   ) : (
                                     <span className="px-2.5 py-1 rounded-xl bg-emerald-50 text-emerald-800 font-bold text-[11px] border border-emerald-200 inline-block">

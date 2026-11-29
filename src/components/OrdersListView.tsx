@@ -364,11 +364,11 @@ export const OrdersListView: React.FC<OrdersListViewProps> = ({
 
       // Search
       if (searchQuery) {
-        const q = searchQuery.toLowerCase();
-        const matchMemo = order.memoNumber.toLowerCase().includes(q);
-        const matchShop = order.shopName.toLowerCase().includes(q);
-        const matchPhone = order.shopPhone.includes(q);
-        const matchRoute = order.shopRoute.toLowerCase().includes(q);
+        const q = searchQuery.trim().toLowerCase();
+        const matchMemo = (order.memoNumber || '').toLowerCase().includes(q);
+        const matchShop = (order.shopName || '').toLowerCase().includes(q);
+        const matchPhone = (order.shopPhone || order.customerPhone || '').includes(q);
+        const matchRoute = (order.shopRoute || '').toLowerCase().includes(q);
         if (!matchMemo && !matchShop && !matchPhone && !matchRoute) return false;
       }
 
@@ -379,9 +379,9 @@ export const OrdersListView: React.FC<OrdersListViewProps> = ({
   // Financial statistics of currently filtered list
   const metrics = useMemo(() => {
     const count = filteredOrders.length;
-    const totalSales = filteredOrders.reduce((sum, o) => sum + o.netTotal, 0);
-    const totalCash = filteredOrders.reduce((sum, o) => sum + o.paidAmount, 0);
-    const totalDue = filteredOrders.reduce((sum, o) => sum + o.dueAmount, 0);
+    const totalSales = filteredOrders.reduce((sum, o) => sum + (Number(o?.netTotal) || 0), 0);
+    const totalCash = filteredOrders.reduce((sum, o) => sum + (Number(o?.paidAmount) || 0), 0);
+    const totalDue = filteredOrders.reduce((sum, o) => sum + (Number(o?.dueAmount) || 0), 0);
     const pendingSync = filteredOrders.filter((o) => !o.syncedWithSheets).length;
 
     return { count, totalSales, totalCash, totalDue, pendingSync };
@@ -391,7 +391,7 @@ export const OrdersListView: React.FC<OrdersListViewProps> = ({
   const orderRoutes = useMemo(() => {
     const s = new Set<string>();
     orders.forEach((o) => {
-      if (o.shopRoute) s.add(o.shopRoute);
+      if (o?.shopRoute?.trim()) s.add(o.shopRoute.trim());
     });
     return Array.from(s);
   }, [orders]);
@@ -400,7 +400,7 @@ export const OrdersListView: React.FC<OrdersListViewProps> = ({
   const loadSheetData = useMemo(() => {
     const targetOrders = orders.filter((o) => {
       if (o.deliveryStatus === 'CANCELLED') return false;
-      if (loadSheetRoute !== 'ALL' && o.shopRoute !== loadSheetRoute) return false;
+      if (loadSheetRoute !== 'ALL' && (o.shopRoute || '').trim() !== loadSheetRoute.trim()) return false;
       if (loadSheetScope === 'PENDING') return o.deliveryStatus === 'PENDING';
       if (loadSheetScope === 'TODAY') return o.orderDate.startsWith(todayStr);
       if (loadSheetScope === 'YESTERDAY') return o.orderDate.startsWith(yesterdayStr);

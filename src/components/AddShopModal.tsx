@@ -511,7 +511,13 @@ export const AddShopModal: React.FC<AddShopModalProps> = ({
 
   // Determine initial map coordinates (uses saved lat/lng, or selected route in Gaibandha/BD, or Gaibandha default)
   const getInitialMapCenter = useCallback((): [number, number] => {
-    if (lat !== undefined && lng !== undefined) {
+    if (
+      typeof lat === 'number' &&
+      typeof lng === 'number' &&
+      !isNaN(lat) &&
+      !isNaN(lng) &&
+      (lat !== 0 || lng !== 0)
+    ) {
       return [lat, lng];
     }
     const cleanRoute = routeArea.replace(/রুট/g, '').trim();
@@ -642,12 +648,31 @@ export const AddShopModal: React.FC<AddShopModalProps> = ({
       });
     }, 150);
 
-    return () => clearTimeout(timer);
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && mapContainerRef.current) {
+      observer = new ResizeObserver(() => {
+        mapInstanceRef.current?.invalidateSize({ animate: false });
+      });
+      observer.observe(mapContainerRef.current);
+    }
+
+    return () => {
+      clearTimeout(timer);
+      observer?.disconnect();
+    };
   }, [showMapPicker, isOpen, fetchAddressFromCoords, getInitialMapCenter]);
 
   // Sync marker position when lat/lng state updates externally (GPS or Search)
   useEffect(() => {
-    if (mapInstanceRef.current && markerRef.current && lat !== undefined && lng !== undefined) {
+    if (
+      mapInstanceRef.current &&
+      markerRef.current &&
+      typeof lat === 'number' &&
+      typeof lng === 'number' &&
+      !isNaN(lat) &&
+      !isNaN(lng) &&
+      (lat !== 0 || lng !== 0)
+    ) {
       markerRef.current.setLatLng([lat, lng]);
       mapInstanceRef.current.setView([lat, lng], 17, { animate: true });
       setTimeout(() => {

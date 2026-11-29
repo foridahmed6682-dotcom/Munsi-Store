@@ -228,10 +228,12 @@ export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
   const availableRouteNames = useMemo(() => {
     const rSet = new Set<string>();
     // From dynamic routes prop
-    routes.forEach(r => rSet.add(r.banglaName));
+    routes.forEach((r) => {
+      if (r?.banglaName?.trim()) rSet.add(r.banglaName.trim());
+    });
     // From existing shops (fallback/legacy)
     shops.forEach((s) => {
-      if (s.routeArea) rSet.add(s.routeArea);
+      if (s?.routeArea?.trim()) rSet.add(s.routeArea.trim());
     });
     return Array.from(rSet);
   }, [shops, routes]);
@@ -239,18 +241,26 @@ export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
   // Distinct categories
   const categories = useMemo(() => {
     const cSet = new Set<string>();
-    products.forEach((p) => cSet.add(p.category));
+    products.forEach((p) => {
+      if (p?.category) cSet.add(p.category);
+    });
     return Array.from(cSet);
   }, [products]);
 
   // Filtered shops
   const filteredShops = useMemo(() => {
+    const q = (shopSearch || '').trim().toLowerCase();
+    const selRoute = routeFilter.trim();
     return shops.filter((s) => {
-      const matchRoute = routeFilter === 'all' || s.routeArea === routeFilter;
+      if (!s) return false;
+      const sRoute = (s.routeArea || '').trim();
+      const matchRoute = routeFilter === 'all' || sRoute === selRoute;
       const matchText =
-        s.name.toLowerCase().includes(shopSearch.toLowerCase()) ||
-        s.ownerName.toLowerCase().includes(shopSearch.toLowerCase()) ||
-        s.phone.includes(shopSearch);
+        q === '' ||
+        (s.name || '').toLowerCase().includes(q) ||
+        (s.ownerName || '').toLowerCase().includes(q) ||
+        (s.phone || '').includes(q) ||
+        (s.address || '').toLowerCase().includes(q);
       return matchRoute && matchText;
     });
   }, [shops, routeFilter, shopSearch]);
@@ -611,12 +621,15 @@ export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
 
   // Filtered products
   const filteredProducts = useMemo(() => {
+    const q = (productSearch || '').trim().toLowerCase();
     return products.filter((p) => {
+      if (!p) return false;
       const matchCat = selectedCategory === 'all' || p.category === selectedCategory;
       const matchText =
-        p.name.toLowerCase().includes(productSearch.toLowerCase()) ||
-        p.banglaName.toLowerCase().includes(productSearch.toLowerCase()) ||
-        p.sku.toLowerCase().includes(productSearch.toLowerCase());
+        q === '' ||
+        (p.name || '').toLowerCase().includes(q) ||
+        (p.banglaName || '').toLowerCase().includes(q) ||
+        (p.sku || '').toLowerCase().includes(q);
       return matchCat && matchText;
     });
   }, [products, selectedCategory, productSearch]);
@@ -1090,11 +1103,14 @@ export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
                   {filteredShops.length === 0 ? (
                     <option value="">এই রুটে কোনো দোকান পাওয়া যায়নি</option>
                   ) : (
-                    filteredShops.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name} ({s.ownerName}) {s.previousDue > 0 ? `- বাকী: ৳${s.previousDue}` : '- নগদ'}
-                      </option>
-                    ))
+                    filteredShops.map((s) => {
+                      const sDue = Number(s.previousDue) || 0;
+                      return (
+                        <option key={s.id} value={s.id}>
+                          {s.name} ({s.ownerName || 'মালিক'}) {sDue > 0 ? `- বাকী: ৳${sDue}` : '- নগদ'}
+                        </option>
+                      );
+                    })
                   )}
                 </select>
               </div>
@@ -1130,16 +1146,16 @@ export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
                   </button>
                 )}
 
-                {selectedShop.previousDue > 0 && (
+                {(Number(selectedShop.previousDue) || 0) > 0 && (
                   <div
                     className={`px-3 py-1 rounded-xl font-bold flex items-center gap-1.5 ${
-                      selectedShop.previousDue > 8000
+                      (Number(selectedShop.previousDue) || 0) > 8000
                         ? 'bg-rose-50 text-rose-700 border border-rose-200'
                         : 'bg-amber-50 text-amber-800 border border-amber-200'
                     }`}
                   >
-                    {selectedShop.previousDue > 8000 && <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />}
-                    <span>পূর্বের বকেয়া: ৳{selectedShop.previousDue.toLocaleString()}</span>
+                    {(Number(selectedShop.previousDue) || 0) > 8000 && <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />}
+                    <span>পূর্বের বকেয়া: ৳{(Number(selectedShop.previousDue) || 0).toLocaleString()}</span>
                   </div>
                 )}
               </div>

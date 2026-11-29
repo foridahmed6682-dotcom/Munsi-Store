@@ -147,13 +147,28 @@ function getRouteCenterCoords(routeName?: string): [number, number] {
   return [25.2847, 89.3456];
 }
 
+function hasValidCoords(lat?: number | null, lng?: number | null): boolean {
+  return (
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    !isNaN(lat) &&
+    !isNaN(lng) &&
+    (lat !== 0 || lng !== 0)
+  );
+}
+
 function getShopCoordinates(shop: Shop, index = 0): [number, number] {
-  if (typeof shop.lat === 'number' && typeof shop.lng === 'number' && !isNaN(shop.lat) && !isNaN(shop.lng)) {
-    return [shop.lat, shop.lng];
+  if (hasValidCoords(shop.lat, shop.lng)) {
+    return [shop.lat as number, shop.lng as number];
   }
   const [baseLat, baseLng] = getRouteCenterCoords(shop.routeArea);
-  const angle = (index * 137.5 * Math.PI) / 180;
-  const radius = 0.0012 * ((index % 5) + 1);
+  const key = shop.id || shop.name || String(index);
+  let hash = 0;
+  for (let i = 0; i < key.length; i++) {
+    hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+  }
+  const angle = ((hash % 360) * Math.PI) / 180;
+  const radius = 0.0012 * ((hash % 5) + 1);
   return [
     Number((baseLat + Math.cos(angle) * radius).toFixed(6)),
     Number((baseLng + Math.sin(angle) * radius).toFixed(6)),
@@ -284,53 +299,84 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
   const routes = useMemo(() => {
     const set = new Set<string>();
     if (configuredRoutes && configuredRoutes.length > 0) {
-      configuredRoutes.forEach((r) => set.add(r.banglaName));
+      configuredRoutes.forEach((r) => {
+        if (r?.banglaName?.trim()) set.add(r.banglaName.trim());
+      });
     }
     shops.forEach((s) => {
-      if (s.routeArea) set.add(s.routeArea);
+      if (s?.routeArea?.trim()) set.add(s.routeArea.trim());
     });
     return Array.from(set);
   }, [shops, configuredRoutes]);
 
+  // Route + search filtered shops (used both for counts and due filtering)
+  const routeAndSearchMatchedShops = useMemo(() => {
+    const q = (searchQuery || '').trim().toLowerCase();
+    const selRoute = selectedRoute.trim();
+    return shops.filter((s) => {
+      if (!s) return false;
+      const sRoute = (s.routeArea || '').trim();
+      const matchRoute = selectedRoute === 'all' || sRoute === selRoute;
+      const matchSearch =
+        q === '' ||
+        (s.name || '').toLowerCase().includes(q) ||
+        (s.ownerName || '').toLowerCase().includes(q) ||
+        (s.phone || '').includes(q) ||
+        (s.address || '').toLowerCase().includes(q) ||
+        sRoute.toLowerCase().includes(q);
+      return matchRoute && matchSearch;
+    });
+  }, [shops, selectedRoute, searchQuery]);
+
+  const dueFilterCounts = useMemo(() => {
+    let due = 0;
+    let paid = 0;
+    routeAndSearchMatchedShops.forEach((s) => {
+      if ((Number(s.previousDue) || 0) > 0) due += 1;
+      else paid += 1;
+    });
+    return {
+      all: routeAndSearchMatchedShops.length,
+      due,
+      paid,
+    };
+  }, [routeAndSearchMatchedShops]);
+
   // Filtered shops
   const filteredShops = useMemo(() => {
-    return shops.filter((s) => {
-      const matchRoute = selectedRoute === 'all' || s.routeArea === selectedRoute;
-      const matchDue =
-        dueFilter === 'ALL'
-          ? true
-          : dueFilter === 'DUE'
-          ? s.previousDue > 0
-          : s.previousDue === 0;
-      const matchSearch =
-        searchQuery === '' ||
-        s.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        s.ownerName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        s.phone.includes(searchQuery) ||
-        s.address.toLowerCase().includes(searchQuery.toLowerCase());
-      return matchRoute && matchDue && matchSearch;
+    return routeAndSearchMatchedShops.filter((s) => {
+      const due = Number(s.previousDue) || 0;
+      if (dueFilter === 'DUE') return due > 0;
+      if (dueFilter === 'PAID') return due <= 0;
+      return true;
     });
-  }, [shops, selectedRoute, dueFilter, searchQuery]);
+  }, [routeAndSearchMatchedShops, dueFilter]);
 
   // Nearest shops sorted by distance if user location is known
+  // IMPORTANT: Keep all filteredShops (falling back to route center coords if GPS missing) so list count always matches filteredShops.length
   const nearestShops = useMemo(() => {
     if (!userLocation) return [];
-    return [...filteredShops]
-      .filter((s) => s.lat !== undefined && s.lng !== undefined)
-      .map((s) => ({
-        ...s,
-        distanceKm: calculateDistanceKm(userLocation.lat, userLocation.lng, s.lat!, s.lng!),
-      }))
+    return filteredShops
+      .map((s, idx) => {
+        const isExactGps = hasValidCoords(s.lat, s.lng);
+        const [resolvedLat, resolvedLng] = getShopCoordinates(s, idx);
+        return {
+          ...s,
+          distanceKm: calculateDistanceKm(userLocation.lat, userLocation.lng, resolvedLat, resolvedLng),
+          isApproxCoords: !isExactGps,
+        };
+      })
       .sort((a, b) => a.distanceKm - b.distanceKm);
   }, [filteredShops, userLocation]);
 
   // Initialize Map
   useEffect(() => {
-    if (!mapContainerRef.current) return;
+    const container = mapContainerRef.current;
+    if (!container) return;
 
     if (!mapInstanceRef.current) {
       // Default to Gaibandha-Palashbari hub center
-      const map = L.map(mapContainerRef.current, {
+      const map = L.map(container, {
         center: [25.3050, 89.4500],
         zoom: 12,
         zoomControl: false,
@@ -364,7 +410,24 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
       });
     }
 
+    // Ensure Leaflet measures the final rendered container size cleanly on mobile/flex layouts
+    const t1 = setTimeout(() => mapInstanceRef.current?.invalidateSize({ animate: false }), 100);
+    const t2 = setTimeout(() => mapInstanceRef.current?.invalidateSize({ animate: false }), 350);
+    const t3 = setTimeout(() => mapInstanceRef.current?.invalidateSize({ animate: false }), 900);
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => {
+        mapInstanceRef.current?.invalidateSize({ animate: false });
+      });
+      resizeObserver.observe(container);
+    }
+
     return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+      clearTimeout(t3);
+      resizeObserver?.disconnect();
       // Map cleanup on unmount: stop animations and safely purge layer refs
       const map = mapInstanceRef.current;
       if (map) {
@@ -390,15 +453,15 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
     };
   }, []);
 
-  // Invalidate map size whenever fullscreen, turn-by-turn or card minimize state changes
+  // Invalidate map size whenever fullscreen, turn-by-turn, layer or card minimize state changes
   useEffect(() => {
     if (mapInstanceRef.current) {
       const timer = setTimeout(() => {
-        mapInstanceRef.current?.invalidateSize();
+        mapInstanceRef.current?.invalidateSize({ animate: false });
       }, 200);
       return () => clearTimeout(timer);
     }
-  }, [isFullScreenMap, isTurnByTurnActive, isBottomCardMinimized]);
+  }, [isFullScreenMap, isTurnByTurnActive, isBottomCardMinimized, mapLayerType]);
 
   // Switch Tile Layer between MapTiler Outdoor v4, Free Satellite and Street Map
   useEffect(() => {
@@ -470,10 +533,17 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
       bounds.push([lat, lng]);
 
       // Custom HTML Pin Marker based on due amount
-      const isHighDue = shop.previousDue > 6000;
-      const hasDue = shop.previousDue > 0;
+      const shopDue = Number(shop.previousDue) || 0;
+      const isHighDue = shopDue > 6000;
+      const hasDue = shopDue > 0;
       const pinColor = isHighDue ? '#e11d48' : hasDue ? '#f59e0b' : '#059669';
-      const badgeText = hasDue ? `৳${(shop.previousDue / 1000).toFixed(0)}k` : '✓';
+      const badgeText = hasDue
+        ? shopDue >= 1000
+          ? `৳${(shopDue / 1000).toFixed(0)}k`
+          : `৳${shopDue}`
+        : '✓';
+      const safeName = (shop.name || 'দোকান');
+      const shortName = safeName.length > 14 ? `${safeName.slice(0, 14)}...` : safeName;
 
       const customIcon = L.divIcon({
         className: 'custom-shop-pin',
@@ -500,7 +570,7 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
               align-items: center;
               gap: 4px;
             ">
-              <span>${shop.name.slice(0, 14)}...</span>
+              <span>${shortName}</span>
               <span style="background: rgba(0,0,0,0.25); padding: 1px 4px; border-radius: 6px; font-size: 10px;">${badgeText}</span>
             </div>
             <div style="
@@ -1132,7 +1202,9 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
     setIsDueModalOpen(false);
     setDueAmount('');
     // update locally selected shop due
-    setSelectedShop((prev) => (prev ? { ...prev, previousDue: Math.max(0, prev.previousDue - amount) } : null));
+    setSelectedShop((prev) =>
+      prev ? { ...prev, previousDue: Math.max(0, (Number(prev.previousDue) || 0) - amount) } : null
+    );
   };
 
   return (
@@ -1173,7 +1245,7 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
             <span className="text-rose-600">
               বকেয়া: ৳
               {filteredShops
-                .reduce((sum, s) => sum + s.previousDue, 0)
+                .reduce((sum, s) => sum + (Number(s.previousDue) || 0), 0)
                 .toLocaleString()}
             </span>
           </div>
@@ -1225,7 +1297,7 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
                 : 'bg-neutral-100 text-neutral-600 hover:bg-neutral-200'
             }`}
           >
-            সব
+            সব ({dueFilterCounts.all})
           </button>
           <button
             onClick={() => setDueFilter('DUE')}
@@ -1235,7 +1307,7 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
                 : 'bg-rose-50 text-rose-700 hover:bg-rose-100'
             }`}
           >
-            বকেয়া দোকান
+            বকেয়া দোকান ({dueFilterCounts.due})
           </button>
           <button
             onClick={() => setDueFilter('PAID')}
@@ -1245,7 +1317,7 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
                 : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
             }`}
           >
-            পরিশোধিত
+            পরিশোধিত ({dueFilterCounts.paid})
           </button>
         </div>
       </div>
@@ -1549,13 +1621,13 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
                     </h3>
                     <span
                       className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                        selectedShop.previousDue > 0
+                        (Number(selectedShop.previousDue) || 0) > 0
                           ? 'bg-rose-100 text-rose-800'
                           : 'bg-emerald-100 text-emerald-800'
                       }`}
                     >
-                      {selectedShop.previousDue > 0
-                        ? `বকেয়া: ৳${selectedShop.previousDue.toLocaleString()}`
+                      {(Number(selectedShop.previousDue) || 0) > 0
+                        ? `বকেয়া: ৳${(Number(selectedShop.previousDue) || 0).toLocaleString()}`
                         : 'পরিশোধিত'}
                     </span>
                   </div>
@@ -1704,6 +1776,8 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
             <div className="space-y-2 max-h-[440px] overflow-y-auto pr-1">
               {(userLocation ? nearestShops : filteredShops).map((shop) => {
                 const isSelected = selectedShop?.id === shop.id;
+                const shopDue = Number(shop.previousDue) || 0;
+                const isApprox = Boolean((shop as any).isApproxCoords);
                 const distanceText =
                   'distanceKm' in shop
                     ? (shop as any).distanceKm < 1
@@ -1726,36 +1800,43 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
                         <h5 className="font-bold text-xs text-neutral-900 truncate">
                           {shop.name}
                         </h5>
-                        <p className="text-[11px] text-neutral-500 truncate">{shop.routeArea}</p>
+                        <p className="text-[11px] text-neutral-500 truncate">{shop.routeArea || 'রুট নেই'}</p>
                       </div>
 
                       <div className="text-right shrink-0">
                         <span
                           className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded ${
-                            shop.previousDue > 0
+                            shopDue > 0
                               ? 'bg-rose-100 text-rose-700'
                               : 'bg-emerald-100 text-emerald-700'
                           }`}
                         >
-                          {shop.previousDue > 0 ? `৳${shop.previousDue}` : 'পরিশোধিত'}
+                          {shopDue > 0 ? `৳${shopDue.toLocaleString()}` : 'পরিশোধিত'}
                         </span>
                         {distanceText && (
                           <p className="text-[10px] text-blue-600 font-bold mt-0.5">
-                            {distanceText}
+                            {isApprox ? `~${distanceText} (আনুমানিক)` : distanceText}
                           </p>
                         )}
                       </div>
                     </div>
 
                     <div className="mt-2 pt-1.5 border-t border-neutral-100 flex items-center justify-between text-[11px]">
-                      <a
-                        href={`tel:${shop.phone}`}
-                        onClick={(e) => e.stopPropagation()}
-                        className="text-neutral-600 hover:text-emerald-700 flex items-center gap-1"
-                      >
-                        <Phone className="w-3 h-3 text-neutral-400" />
-                        <span>{shop.phone}</span>
-                      </a>
+                      {shop.phone ? (
+                        <a
+                          href={`tel:${shop.phone}`}
+                          onClick={(e) => e.stopPropagation()}
+                          className="text-neutral-600 hover:text-emerald-700 flex items-center gap-1"
+                        >
+                          <Phone className="w-3 h-3 text-neutral-400" />
+                          <span>{shop.phone}</span>
+                        </a>
+                      ) : (
+                        <span className="text-neutral-400 flex items-center gap-1">
+                          <Phone className="w-3 h-3 text-neutral-300" />
+                          <span>নম্বর নেই</span>
+                        </span>
+                      )}
 
                       <div className="flex items-center gap-2">
                         <a
@@ -1805,7 +1886,7 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
               দোকান: <span className="font-bold text-neutral-800">{selectedShop.name}</span>
             </p>
             <p className="text-xs text-rose-600 font-bold mt-0.5">
-              বর্তমান মোট বকেয়া: ৳{selectedShop.previousDue.toLocaleString()}
+              বর্তমান মোট বকেয়া: ৳{(Number(selectedShop.previousDue) || 0).toLocaleString()}
             </p>
 
             <form onSubmit={handleDueSubmit} className="mt-4 space-y-3">

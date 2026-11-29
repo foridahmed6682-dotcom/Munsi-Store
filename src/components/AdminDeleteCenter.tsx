@@ -134,49 +134,49 @@ export const AdminDeleteCenter: React.FC<AdminDeleteCenterProps> = ({
           .filter(
             (p) =>
               !q ||
-              p.banglaName.toLowerCase().includes(q) ||
-              p.name.toLowerCase().includes(q) ||
-              p.sku.toLowerCase().includes(q) ||
-              p.category.toLowerCase().includes(q)
+              (p.banglaName || '').toLowerCase().includes(q) ||
+              (p.name || '').toLowerCase().includes(q) ||
+              (p.sku || '').toLowerCase().includes(q) ||
+              (p.category || '').toLowerCase().includes(q)
           )
           .map((p) => ({
             id: p.id,
-            title: `${p.banglaName} (${p.name})`,
-            subtitle: `ক্যাটাগরি: ${p.category} • দর: ৳${p.unitPrice}/${p.unit} • স্টক: ${p.stock} ${p.unit}`,
-            badge: `SKU: ${p.sku}`,
+            title: `${p.banglaName || p.name || 'পণ্য'} (${p.name || ''})`,
+            subtitle: `ক্যাটাগরি: ${p.category || '—'} • দর: ৳${Number(p.unitPrice) || 0}/${p.unit || 'পিস'} • স্টক: ${p.stock || 0} ${p.unit || 'পিস'}`,
+            badge: `SKU: ${p.sku || 'N/A'}`,
           }));
       case 'shops':
         return shops
           .filter(
             (s) =>
               !q ||
-              s.name.toLowerCase().includes(q) ||
-              s.ownerName.toLowerCase().includes(q) ||
-              s.phone.toLowerCase().includes(q) ||
-              s.routeArea.toLowerCase().includes(q)
-          )
-          .map((s) => ({
-            id: s.id,
-            title: s.name,
-            subtitle: `মালিক: ${s.ownerName} • ফোন: ${s.phone} • বকেয়া: ৳${(s.previousDue || 0).toLocaleString()}`,
-            badge: s.routeArea || 'রুট নেই',
-          }));
-      case 'shop_dues':
-        return shops
-          .filter((s) => (s.previousDue || 0) > 0)
-          .filter(
-            (s) =>
-              !q ||
-              s.name.toLowerCase().includes(q) ||
-              s.ownerName.toLowerCase().includes(q) ||
-              s.phone.toLowerCase().includes(q) ||
+              (s.name || '').toLowerCase().includes(q) ||
+              (s.ownerName || '').toLowerCase().includes(q) ||
+              (s.phone || '').toLowerCase().includes(q) ||
               (s.routeArea || '').toLowerCase().includes(q)
           )
           .map((s) => ({
             id: s.id,
-            title: `${s.name} — বকেয়া: ৳${(s.previousDue || 0).toLocaleString()}`,
-            subtitle: `মালিক: ${s.ownerName} • ফোন: ${s.phone} • রুট: ${s.routeArea || 'রুটহীন'}`,
-            badge: `বকেয়া: ৳${(s.previousDue || 0).toLocaleString()}`,
+            title: s.name || 'দোকান',
+            subtitle: `মালিক: ${s.ownerName || '—'} • ফোন: ${s.phone || '—'} • বকেয়া: ৳${(Number(s.previousDue) || 0).toLocaleString()}`,
+            badge: s.routeArea || 'রুট নেই',
+          }));
+      case 'shop_dues':
+        return shops
+          .filter((s) => (Number(s.previousDue) || 0) > 0)
+          .filter(
+            (s) =>
+              !q ||
+              (s.name || '').toLowerCase().includes(q) ||
+              (s.ownerName || '').toLowerCase().includes(q) ||
+              (s.phone || '').toLowerCase().includes(q) ||
+              (s.routeArea || '').toLowerCase().includes(q)
+          )
+          .map((s) => ({
+            id: s.id,
+            title: `${s.name || 'দোকান'} — বকেয়া: ৳${(Number(s.previousDue) || 0).toLocaleString()}`,
+            subtitle: `মালিক: ${s.ownerName || '—'} • ফোন: ${s.phone || '—'} • রুট: ${s.routeArea || 'রুটহীন'}`,
+            badge: `বকেয়া: ৳${(Number(s.previousDue) || 0).toLocaleString()}`,
           }));
       case 'orders':
         return orders

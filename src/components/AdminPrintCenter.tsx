@@ -156,7 +156,7 @@ export const AdminPrintCenter: React.FC<AdminPrintCenterProps> = ({
     return orders.filter((o) => {
       if (!matchesDateFilter(o.orderDate)) return false;
       if (statusFilter !== 'ALL' && o.deliveryStatus !== statusFilter) return false;
-      if (routeFilter !== 'ALL' && o.shopRoute !== routeFilter) return false;
+      if (routeFilter !== 'ALL' && (o.shopRoute || '').trim() !== routeFilter.trim()) return false;
       if (
         q &&
         !(o.memoNumber || '').toLowerCase().includes(q) &&
@@ -173,7 +173,9 @@ export const AdminPrintCenter: React.FC<AdminPrintCenterProps> = ({
   // Quick counts by status for the currently selected date & route filter
   const statusCountsForDate = useMemo(() => {
     const dateMatched = orders.filter(
-      (o) => matchesDateFilter(o.orderDate) && (routeFilter === 'ALL' || o.shopRoute === routeFilter)
+      (o) =>
+        matchesDateFilter(o.orderDate) &&
+        (routeFilter === 'ALL' || (o.shopRoute || '').trim() === routeFilter.trim())
     );
     return {
       all: dateMatched.length,
@@ -195,20 +197,21 @@ export const AdminPrintCenter: React.FC<AdminPrintCenterProps> = ({
   // Filtered Shops by Route
   const filteredShops = useMemo(() => {
     if (routeFilter === 'ALL') return shops;
-    return shops.filter((s) => s.routeArea === routeFilter);
+    const selRoute = routeFilter.trim();
+    return shops.filter((s) => (s.routeArea || '').trim() === selRoute);
   }, [shops, routeFilter]);
 
   // Distinct Routes across orders & shops
   const availableRoutes = useMemo(() => {
     const set = new Set<string>();
     routes.forEach((r) => {
-      if (r.banglaName) set.add(r.banglaName);
+      if (r?.banglaName?.trim()) set.add(r.banglaName.trim());
     });
     orders.forEach((o) => {
-      if (o.shopRoute) set.add(o.shopRoute);
+      if (o?.shopRoute?.trim()) set.add(o.shopRoute.trim());
     });
     shops.forEach((s) => {
-      if (s.routeArea) set.add(s.routeArea);
+      if (s?.routeArea?.trim()) set.add(s.routeArea.trim());
     });
     return Array.from(set);
   }, [routes, orders, shops]);
