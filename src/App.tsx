@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { Analytics } from '@vercel/analytics/react';
 import {
   initializeDefaultData,
   getProducts,
@@ -3786,6 +3787,7 @@ export default function App() {
         allOrders={orders}
         onEditInOrderBooking={handleStartEditOrder}
       />
+      <Analytics />
     </div>
   );
 }
