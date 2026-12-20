@@ -502,7 +502,17 @@ export const CustomerStoreView: React.FC<CustomerStoreViewProps> = ({
     if (appliedCoupon.discountType === 'flat') {
       return Math.min(subTotal, appliedCoupon.value);
     }
-    return Math.round((subTotal * appliedCoupon.value) / 100);
+    return Math.min(subTotal, Math.round((subTotal * appliedCoupon.value) / 100));
+  }, [appliedCoupon, subTotal]);
+
+  useEffect(() => {
+    if (appliedCoupon && subTotal < appliedCoupon.minOrder) {
+      setCouponMessage({
+        text: `"${appliedCoupon.code}" কুপনের জন্য কমপক্ষে ৳${appliedCoupon.minOrder} টাকার বাজার প্রয়োজন—কুপনটি বাদ দেওয়া হয়েছে।`,
+        type: 'error',
+      });
+      setAppliedCoupon(null);
+    }
   }, [appliedCoupon, subTotal]);
 
   const netPayableTotal = Math.max(0, subTotal + deliveryFee - couponDiscount);
@@ -558,15 +568,20 @@ export const CustomerStoreView: React.FC<CustomerStoreViewProps> = ({
     e.preventDefault();
     const errors: Record<string, string> = {};
     if (!customerName.trim()) errors.name = 'আপনার নাম লিখুন';
-    const cleanPhone = normalizeBanglaDigits(customerPhone).replace(/[-\s]/g, '');
+    const cleanPhone = normalizeBanglaDigits(customerPhone)
+      .replace(/[-\s+]/g, '')
+      .replace(/^88(?=01[3-9]\d{8}$)/, '');
     if (!/^01[3-9]\d{8}$/.test(cleanPhone)) {
       errors.phone = 'সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)';
     }
     if (!customerAddress.trim() || customerAddress.trim().length < 4) {
       errors.address = 'বাসা/রোড বা মোড়ের বিস্তারিত ঠিকানা লিখুন';
     }
+    const cleanSender = normalizeBanglaDigits(paymentSender)
+      .replace(/[-\s+]/g, '')
+      .replace(/^88(?=01[3-9]\d{8}$)/, '');
     if (paymentMethod !== 'CASH') {
-      if (!paymentSender.trim() || paymentSender.trim().length < 11) {
+      if (!cleanSender || cleanSender.length < 11) {
         errors.paymentSender = `যে নম্বর থেকে ${paymentMethod} করেছেন সেটি লিখুন`;
       }
       if (!paymentTrxId.trim()) {
@@ -583,8 +598,8 @@ export const CustomerStoreView: React.FC<CustomerStoreViewProps> = ({
     // Save address for future orders
     const addrObj: CustomerDeliveryAddress = {
       name: customerName.trim(),
-      phone: customerPhone.trim(),
-      altPhone: altPhone.trim(),
+      phone: cleanPhone,
+      altPhone: normalizeBanglaDigits(altPhone).replace(/[-\s+]/g, '').replace(/^88(?=01[3-9]\d{8}$)/, ''),
       address: customerAddress.trim(),
       city: selectedZone?.name || 'গাইবান্ধা সদর',
       notes: deliveryNotes.trim(),
@@ -596,7 +611,8 @@ export const CustomerStoreView: React.FC<CustomerStoreViewProps> = ({
       saveCustomerAddressToCloud(currentUser.uid, addrObj).catch(() => {});
     }
 
-    const paidAmount = paymentMethod === 'CASH' ? 0 : netPayableTotal;
+    // Online bKash/Nagad payments remain unverified until admin confirms TrxID
+    const paidAmount = 0;
     const dueAmount = Math.max(0, netPayableTotal - paidAmount);
 
     const memoNumber = `SB-${Math.floor(100000 + Math.random() * 900000)}`;
@@ -607,7 +623,7 @@ export const CustomerStoreView: React.FC<CustomerStoreViewProps> = ({
       memoNumber,
       shopId: currentUser?.uid || `cust-${cleanPhone}`,
       shopName: `${customerName.trim()} (অনলাইন কাস্টমার)`,
-      shopPhone: customerPhone.trim(),
+      shopPhone: cleanPhone,
       shopAddress: `${customerAddress.trim()}, ${selectedZone?.name || ''}`,
       shopRoute: 'অনলাইন কাস্টমার ডেলিভারি',
       items: cartItems,
@@ -625,21 +641,21 @@ export const CustomerStoreView: React.FC<CustomerStoreViewProps> = ({
         selectedZone ? `ডেলিভারি জোন: ${selectedZone.name} (চার্জ ৳${deliveryFee})` : '',
         appliedCoupon ? `কুপন: ${appliedCoupon.code} (-৳${couponDiscount})` : '',
         paymentMethod !== 'CASH'
-          ? `${paymentMethod} নম্বর: ${paymentSender.trim()}, TrxID: ${paymentTrxId.trim()}`
+          ? `${paymentMethod} নম্বর: ${cleanSender}, TrxID: ${paymentTrxId.trim()}`
           : 'ক্যাশ অন ডেলিভারি',
         deliveryNotes.trim() ? `নোট: ${deliveryNotes.trim()}` : '',
       ]
         .filter(Boolean)
         .join(' | '),
       customerName: customerName.trim(),
-      customerPhone: customerPhone.trim(),
+      customerPhone: cleanPhone,
       customerAddress: customerAddress.trim(),
       customerCity: selectedZone?.name || 'গাইবান্ধা সদর',
       deliveryCharge: deliveryFee,
       deliveryZoneName: selectedZone?.name,
       couponCode: appliedCoupon?.code,
       paymentVerified: false,
-      paymentSenderNumber: paymentSender.trim() || undefined,
+      paymentSenderNumber: cleanSender || undefined,
       trxId: paymentTrxId.trim() || undefined,
       orderType: 'b2c_customer' as const,
       bookedByUid: currentUser?.uid || 'guest_customer',

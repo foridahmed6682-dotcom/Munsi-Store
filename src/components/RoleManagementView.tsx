@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   ShieldCheck,
   UserCheck,
@@ -11,7 +11,7 @@ import {
   ArrowRight,
   AlertCircle
 } from 'lucide-react';
-import { AppUser, UserRole, UserProfile } from '../types';
+import { AppUser, UserRole, UserProfile, Route } from '../types';
 import { fetchAllUsers, updateUserRoleAndRoute, isMainSuperAdmin } from '../lib/firebase';
 
 interface RoleManagementViewProps {
@@ -19,6 +19,7 @@ interface RoleManagementViewProps {
   activeSimulatedRole: UserRole;
   onSimulatedRoleChange: (role: UserRole) => void;
   onRefreshUserData: () => void;
+  routes?: Route[];
 }
 
 const AVAILABLE_ROUTES = [
@@ -36,11 +37,37 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
   activeSimulatedRole,
   onSimulatedRoleChange,
   onRefreshUserData,
+  routes,
 }) => {
   const [users, setUsers] = useState<AppUser[]>([]);
   const [loading, setLoading] = useState(false);
   const [updatingUid, setUpdatingUid] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showFeedback = (message: string) => {
+    setFeedback(message);
+    if (feedbackTimerRef.current) {
+      clearTimeout(feedbackTimerRef.current);
+    }
+    feedbackTimerRef.current = setTimeout(() => setFeedback(null), 3000);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current) {
+        clearTimeout(feedbackTimerRef.current);
+      }
+    };
+  }, []);
+
+  const routeOptions = useMemo(() => {
+    if (routes && routes.length > 0) {
+      const names = Array.from(new Set(routes.map((r) => r.name).filter(Boolean)));
+      return ['সব রুট (All Routes)', ...names.filter((n) => n !== 'সব রুট (All Routes)')];
+    }
+    return AVAILABLE_ROUTES;
+  }, [routes]);
 
   const isAdmin = currentUser?.role === 'admin' || isMainSuperAdmin(currentUser?.email);
 
@@ -74,29 +101,28 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
   }, [currentUser]);
 
   const handleRoleChange = async (uid: string, newRole: UserRole) => {
+    if (!isAdmin) return;
     try {
       setUpdatingUid(uid);
       await updateUserRoleAndRoute(uid, newRole);
       setUsers((prev) =>
         prev.map((u) => (u.uid === uid ? { ...u, role: newRole } : u))
       );
-      setFeedback('রোল সফলভাবে আপডেট হয়েছে');
-      setTimeout(() => setFeedback(null), 3000);
+      showFeedback('রোল সফলভাবে আপডেট হয়েছে');
       onRefreshUserData();
     } catch (err) {
       console.error(err);
-      // Update locally if offline
       setUsers((prev) =>
         prev.map((u) => (u.uid === uid ? { ...u, role: newRole } : u))
       );
-      setFeedback('রোল অফলাইনে আপডেট হয়েছে');
-      setTimeout(() => setFeedback(null), 3000);
+      showFeedback('রোল অফলাইনে আপডেট হয়েছে');
     } finally {
       setUpdatingUid(null);
     }
   };
 
   const handleRouteChange = async (uid: string, newRoute: string) => {
+    if (!isAdmin) return;
     try {
       setUpdatingUid(uid);
       const user = users.find((u) => u.uid === uid);
@@ -106,13 +132,10 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
       setUsers((prev) =>
         prev.map((u) => (u.uid === uid ? { ...u, assignedRoute: newRoute } : u))
       );
-      setFeedback('রুট সফলভাবে নির্ধারিত হয়েছে');
-      setTimeout(() => setFeedback(null), 3000);
+      showFeedback('রুট সফলভাবে নির্ধারিত হয়েছে');
     } catch (err) {
       console.error(err);
-      setUsers((prev) =>
-        prev.map((u) => (u.uid === uid ? { ...u, assignedRoute: newRoute } : u))
-      );
+      showFeedback('রুট আপডেট করা যায়নি—ইন্টারনেট সংযোগ চেক করে আবার চেষ্টা করুন');
     } finally {
       setUpdatingUid(null);
     }
@@ -345,7 +368,7 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
                   <td className="p-3">
                     <select
                       value={user.role}
-                      disabled={updatingUid === user.uid || (!isAdmin && user.email !== currentUser?.email)}
+                      disabled={updatingUid === user.uid || !isAdmin}
                       onChange={(e) => handleRoleChange(user.uid, e.target.value as UserRole)}
                       className="px-2.5 py-1 rounded-md text-xs font-semibold border border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-700 text-neutral-900 dark:text-white focus:ring-1 focus:ring-emerald-500"
                     >
@@ -362,7 +385,7 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
                       onChange={(e) => handleRouteChange(user.uid, e.target.value)}
                       className="px-2.5 py-1 rounded-md text-xs border border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-700 text-neutral-900 dark:text-white focus:ring-1 focus:ring-emerald-500 max-w-[160px]"
                     >
-                      {AVAILABLE_ROUTES.map((route) => (
+                      {routeOptions.map((route) => (
                         <option key={route} value={route}>
                           {route}
                         </option>
@@ -379,8 +402,7 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
                     <button
                       onClick={() => {
                         onSimulatedRoleChange(user.role);
-                        setFeedback(`বর্তমানে ${user.displayName}-এর রোল (${user.role.toUpperCase()}) অনুযায়ী ভিউ চালু করা হয়েছে`);
-                        setTimeout(() => setFeedback(null), 3000);
+                        showFeedback(`বর্তমানে ${user.displayName}-এর রোল (${user.role.toUpperCase()}) অনুযায়ী ভিউ চালু করা হয়েছে`);
                       }}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-neutral-100 dark:bg-neutral-700 hover:bg-neutral-200 text-neutral-800 dark:text-neutral-200 text-xs font-medium transition-all"
                     >

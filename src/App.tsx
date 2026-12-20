@@ -11,7 +11,6 @@ import {
   saveProduct,
   deleteProduct,
   deleteShop,
-  adjustProductStock,
   recordDuePayment,
   getPendingSyncOrders,
   markOrdersAsSynced,
@@ -1070,7 +1069,6 @@ export default function App() {
       const updatedProdsMap = new Map<string, Product>();
       deductionMap.forEach((totalDeducted, prodId) => {
         if (totalDeducted === 0) return;
-        adjustProductStock(prodId, -totalDeducted);
         const prod = latestProducts.find((p) => p.id === prodId);
         if (prod) {
           const updatedProd: Product = {
@@ -1781,7 +1779,6 @@ export default function App() {
 
   // Stock Adjustment Handler
   const handleAdjustStock = (productId: string, delta: number) => {
-    adjustProductStock(productId, delta);
     const prod = getProducts().find((p) => p.id === productId) || products.find((p) => p.id === productId);
     if (prod) {
       const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
@@ -2067,7 +2064,6 @@ export default function App() {
         if (Math.abs(netDelta) < 0.0001) return;
         const prod = latestProducts.find((p) => p.id === prodId);
         if (!prod) return;
-        adjustProductStock(prod.id, netDelta);
         const updatedProd: Product = {
           ...prod,
           stock: Math.max(0, +(Number(prod.stock || 0) + netDelta).toFixed(2)),
@@ -2194,7 +2190,6 @@ export default function App() {
           revertMap.forEach((revertQty, prodId) => {
             const prod = latestProducts.find((p) => p.id === prodId);
             if (!prod) return;
-            adjustProductStock(prodId, -revertQty);
             const updatedProd: Product = {
               ...prod,
               stock: Math.max(0, +(Number(prod.stock || 0) - revertQty).toFixed(2)),
@@ -2324,7 +2319,6 @@ export default function App() {
         const prod = latestProducts.find((p) => p.id === prodId);
         if (!prod) return;
         const nextStock = Math.max(0, +(Number(prod.stock || 0) + netDelta).toFixed(2));
-        adjustProductStock(prod.id, netDelta);
         const updatedProd: Product = {
           ...prod,
           stock: nextStock,
@@ -2440,7 +2434,8 @@ export default function App() {
     const nowIso = new Date().toISOString();
     const nowMs = Date.now();
 
-    // 1. Reverse shop due if the deleted order had applied due when delivered
+    // 1. Reverse shop due if the deleted order had applied due when delivered (unless shop due was reset after delivery)
+    let skippedDueReset = false;
     if (
       target &&
       target.deliveryStatus === 'DELIVERED' &&
@@ -2450,24 +2445,32 @@ export default function App() {
     ) {
       const targetShop = getShops().find((s) => s.id === target.shopId) || shops.find((s) => s.id === target.shopId);
       if (targetShop) {
-        const dueReversal = -(target.dueAmount || 0);
-        const updatedShop: Shop = {
-          ...targetShop,
-          previousDue: Math.max(0, +(Number(targetShop.previousDue || 0) + dueReversal).toFixed(2)),
-          updatedAt: nowIso,
-          updatedAtMs: nowMs,
-          _isOfflinePending: isCurrentlyOffline,
-        };
-        saveShop(updatedShop);
-        applyShopDueDeltaInCloud(target.shopId, dueReversal)
-          .then((cloudShop) => {
-            if (!cloudShop) {
-              return saveShopToCloud(updatedShop);
-            }
-            setShops((prev) => prev.map((s) => (s.id === cloudShop.id ? cloudShop : s)));
-          })
-          .catch(() => {});
-        setShops((prev) => prev.map((s) => (s.id === updatedShop.id ? updatedShop : s)));
+        const resetMs = targetShop.dueResetAt ? new Date(targetShop.dueResetAt).getTime() : 0;
+        const orderSettledMs = new Date(target.deliveredAt || target.orderDate || target.updatedAt || 0).getTime();
+        const wasBeforeReset = resetMs > 0 && Number.isFinite(orderSettledMs) && orderSettledMs <= resetMs;
+
+        if (wasBeforeReset) {
+          skippedDueReset = true;
+        } else {
+          const dueReversal = -(target.dueAmount || 0);
+          const updatedShop: Shop = {
+            ...targetShop,
+            previousDue: Math.max(0, +(Number(targetShop.previousDue || 0) + dueReversal).toFixed(2)),
+            updatedAt: nowIso,
+            updatedAtMs: nowMs,
+            _isOfflinePending: isCurrentlyOffline,
+          };
+          saveShop(updatedShop);
+          applyShopDueDeltaInCloud(target.shopId, dueReversal)
+            .then((cloudShop) => {
+              if (!cloudShop) {
+                return saveShopToCloud(updatedShop);
+              }
+              setShops((prev) => prev.map((s) => (s.id === cloudShop.id ? cloudShop : s)));
+            })
+            .catch(() => {});
+          setShops((prev) => prev.map((s) => (s.id === updatedShop.id ? updatedShop : s)));
+        }
       }
     }
 
@@ -2518,7 +2521,6 @@ export default function App() {
         if (restoreQty <= 0.0001) return;
         const prod = latestProducts.find((p) => p.id === prodId);
         if (!prod) return;
-        adjustProductStock(prod.id, restoreQty);
         const updatedProd: Product = {
           ...prod,
           stock: Math.max(0, +(Number(prod.stock || 0) + restoreQty).toFixed(2)),
@@ -2550,7 +2552,12 @@ export default function App() {
       setIsMemoOpen(false);
       setSelectedMemoOrder(null);
     }
-    showToast(`মেমো ${target?.memoNumber ? `#${target.memoNumber}` : ''} ডিলিট ও স্টক/বকেয়া সমন্বয় হয়েছে`, 'info');
+    showToast(
+      skippedDueReset
+        ? `মেমো ${target?.memoNumber ? `#${target.memoNumber}` : ''} ডিলিট ও স্টক ফেরত হয়েছে (দোকানের বকেয়া আগেই রিসেট থাকায় বকেয়া কমানো হয়নি)`
+        : `মেমো ${target?.memoNumber ? `#${target.memoNumber}` : ''} ডিলিট ও স্টক/বকেয়া সমন্বয় হয়েছে`,
+      'info'
+    );
   };
 
   const handleDeleteOrder = (orderId: string, skipConfirm = false) => {

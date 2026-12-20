@@ -794,11 +794,13 @@ async function startServer() {
         }
       }
 
-      const dataMatch = recoveredDataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
+      const dataMatch = recoveredDataUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,(.+)$/i);
       if (dataMatch) {
-        const recoveredMime = dataMatch[1].toLowerCase().includes('svg') ? 'image/webp' : dataMatch[1];
+        const rawMime = dataMatch[1].toLowerCase();
+        const recoveredMime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
         const buf = Buffer.from(dataMatch[2], 'base64');
-        if (buf.length > 0) {
+        const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+        if (buf.length > 0 && buf.length <= MAX_IMAGE_BYTES) {
           try {
             if (!fs.existsSync(UPLOADS_DIR)) {
               fs.mkdirSync(UPLOADS_DIR, { recursive: true });
@@ -951,19 +953,30 @@ async function startServer() {
         return res.status(400).json({ error: 'সঠিক image dataUrl আবশ্যক' });
       }
 
-      const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
+      const match = dataUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,(.+)$/i);
       if (!match) {
-        return res.status(400).json({ error: 'অবৈধ Base64 ফরম্যাট' });
+        return res.status(415).json({ error: 'শুধুমাত্র PNG, JPEG বা WebP ছবি আপলোড করা যাবে' });
       }
 
-      const mimeType = match[1];
+      const rawMime = match[1].toLowerCase();
+      const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
       const base64Data = match[2];
-      const ext = mimeType.includes('png') ? 'png' : mimeType.includes('jpeg') || mimeType.includes('jpg') ? 'jpg' : 'webp';
-      const safeId = (customId || filename || `img-${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '_');
+      const imageBuffer = Buffer.from(base64Data, 'base64');
+      const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+      if (imageBuffer.length === 0 || imageBuffer.length > MAX_UPLOAD_BYTES) {
+        return res.status(413).json({ error: 'ছবির আকার সর্বোচ্চ ৫ মেগাবাইট হতে পারবে' });
+      }
+
+      const ext = mimeType === 'image/png' ? 'png' : mimeType === 'image/jpeg' ? 'jpg' : 'webp';
+      const rawId = String(customId || filename || `img-${Date.now()}`);
+      const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 100);
+      if (!safeId || !/^[a-zA-Z0-9_-]{1,100}$/.test(safeId)) {
+        return res.status(400).json({ error: 'অবৈধ ফাইলের নাম বা আইডি' });
+      }
       const finalFileName = `${safeId}.${ext}`;
       const targetPath = path.join(UPLOADS_DIR, finalFileName);
 
-      fs.writeFileSync(targetPath, Buffer.from(base64Data, 'base64'));
+      fs.writeFileSync(targetPath, imageBuffer);
       writeFirestoreProductImageDocViaPatch(safeId, dataUrl, mimeType).catch(() => {});
       const publicUrl = `/uploads/${finalFileName}?v=${Date.now()}`;
       return res.json({ success: true, url: publicUrl });
@@ -1343,9 +1356,12 @@ async function startServer() {
   // Deep AI Sales & Inventory Business Advisor (Uses gemini-3.1-pro-preview with HIGH thinking)
   app.post('/api/ai/deep-advisor', async (req, res) => {
     try {
-      const { prompt, contextData } = req.body;
-      if (!prompt) {
+      const { prompt, contextData } = req.body || {};
+      if (typeof prompt !== 'string' || !prompt.trim()) {
         return res.status(400).json({ error: 'Prompt is required' });
+      }
+      if (prompt.trim().length > 4000) {
+        return res.status(400).json({ error: 'Prompt exceeds maximum length of 4000 characters' });
       }
 
       const ai = getAIClient();
@@ -1420,9 +1436,12 @@ Provide strategic, actionable advice.`;
   // Smart Order Parser: Extracts shop name, items, quantities, discounts from voice transcript or free text
   app.post('/api/ai/parse-order', async (req, res) => {
     try {
-      const { textInput, shops, products } = req.body;
-      if (!textInput) {
+      const { textInput, shops, products } = req.body || {};
+      if (typeof textInput !== 'string' || !textInput.trim()) {
         return res.status(400).json({ error: 'Text input is required' });
+      }
+      if (textInput.trim().length > 4000) {
+        return res.status(400).json({ error: 'Text input exceeds maximum length of 4000 characters' });
       }
 
       const ai = getAIClient();
@@ -1492,6 +1511,9 @@ Return ONLY a raw JSON object (no markdown, no backticks, no code fences):
       // Clean possible fences if any
       responseText = responseText.replace(/```json/g, '').replace(/```/g, '').trim();
       const parsed = JSON.parse(responseText);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return res.status(502).json({ error: 'AI returned an invalid order structure' });
+      }
 
       let thinkingOutput = '';
       const parts = response.candidates?.[0]?.content?.parts || [];
@@ -1527,14 +1549,14 @@ Return ONLY a raw JSON object (no markdown, no backticks, no code fences):
 
   // 2. Get active subscriber metrics
   app.get('/api/push/subscribers-count', (req, res) => {
+    const roles: Record<string, number> = {};
+    for (const sub of pushSubscriptions.values()) {
+      const roleKey = String(sub.role || 'user');
+      roles[roleKey] = (roles[roleKey] || 0) + 1;
+    }
     res.json({
       count: pushSubscriptions.size,
-      subscribers: Array.from(pushSubscriptions.values()).map(s => ({
-        role: s.role,
-        userName: s.userName,
-        userEmail: s.userEmail,
-        subscribedAt: s.subscribedAt
-      }))
+      roles,
     });
   });
 

@@ -191,8 +191,17 @@ export async function syncOrdersToGoogleSheets(
 
     // Convert orders to rows
     const orderRows = orders.map((o) => {
-      const itemsSummary = o.items.map((i) => `${i.productName} (${i.quantity} ${i.unit} @ ৳${i.unitPrice})`).join('; ');
+      const itemsSummary = o.items
+        .map((i) => {
+          const freeText = i.tradeOfferQty && i.tradeOfferQty > 0 ? ` + ${i.tradeOfferQty} ফ্রি` : '';
+          return `${i.productName} (${i.quantity} ${i.unit}${freeText} @ ৳${i.unitPrice})`;
+        })
+        .join('; ');
       const dateFormatted = new Date(o.orderDate).toLocaleString('en-GB');
+      const netAfterReturns =
+        o.deliveryStatus === 'CANCELLED'
+          ? 0
+          : Math.max(0, Number(o.netTotal || 0) - Number(o.returnAmount || 0));
 
       return [
         o.memoNumber,
@@ -203,7 +212,7 @@ export async function syncOrdersToGoogleSheets(
         itemsSummary,
         o.subTotal,
         o.discountAmount,
-        o.netTotal,
+        netAfterReturns,
         o.paidAmount,
         o.dueAmount,
         o.paymentMethod,
@@ -248,7 +257,7 @@ export async function syncOrdersToGoogleSheets(
     ]);
 
     if (productRows.length > 0) {
-      await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Inventory!A2:J?valueInputOption=RAW`, {
+      const invRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Inventory!A2:J?valueInputOption=RAW`, {
         method: 'PUT',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -258,6 +267,9 @@ export async function syncOrdersToGoogleSheets(
           values: productRows,
         }),
       });
+      if (!invRes.ok) {
+        throw new Error(`Error updating Inventory in Google Sheets: ${await invRes.text()}`);
+      }
     }
 
     // Update Shops Ledger snapshot
@@ -273,7 +285,7 @@ export async function syncOrdersToGoogleSheets(
     ]);
 
     if (shopRows.length > 0) {
-      await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Shops_Ledger!A2:H?valueInputOption=RAW`, {
+      const shopRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Shops_Ledger!A2:H?valueInputOption=RAW`, {
         method: 'PUT',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -283,6 +295,9 @@ export async function syncOrdersToGoogleSheets(
           values: shopRows,
         }),
       });
+      if (!shopRes.ok) {
+        throw new Error(`Error updating Shops_Ledger in Google Sheets: ${await shopRes.text()}`);
+      }
     }
 
     return {

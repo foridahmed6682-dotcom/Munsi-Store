@@ -15,7 +15,7 @@ import {
   DollarSign
 } from 'lucide-react';
 import { Product, Shop, Order } from '../types';
-import { getLocalDateISO } from '../lib/storage';
+import { getLocalDateISO, toLocalDateISO } from '../lib/storage';
 
 interface AiAdvisorViewProps {
   products: Product[];
@@ -68,6 +68,10 @@ export const AiAdvisorView: React.FC<AiAdvisorViewProps> = ({
 
   const handleAskAI = async (queryText: string) => {
     if (!queryText.trim()) return;
+    if (!isOnline) {
+      setError('এআই অ্যাডভাইজার ব্যবহার করতে ইন্টারনেট সংযোগ প্রয়োজন। অফলাইনে এই সেবাটি চালু নয়।');
+      return;
+    }
 
     setIsLoading(true);
     setError(null);
@@ -75,10 +79,12 @@ export const AiAdvisorView: React.FC<AiAdvisorViewProps> = ({
     setThoughts(null);
 
     // Business context snapshot
-    const totalDues = shops.reduce((sum, s) => sum + s.previousDue, 0);
-    const lowStock = products.filter((p) => p.stock <= p.minStockAlert);
+    const totalDues = shops.reduce((sum, s) => sum + (Number(s.previousDue) || 0), 0);
+    const lowStock = products.filter((p) => (Number(p.stock) || 0) <= (Number(p.minStockAlert) || 0));
     const todayStr = getLocalDateISO();
-    const todayOrders = orders.filter((o) => o.orderDate.startsWith(todayStr));
+    const todayOrders = orders.filter(
+      (o) => o.deliveryStatus !== 'CANCELLED' && toLocalDateISO(o.orderDate) === todayStr
+    );
 
     const contextData = {
       summary: {
@@ -87,13 +93,16 @@ export const AiAdvisorView: React.FC<AiAdvisorViewProps> = ({
         totalInventoryProducts: products.length,
         lowStockItemsCount: lowStock.length,
         todayOrdersCount: todayOrders.length,
-        todayTotalSalesBDT: todayOrders.reduce((sum, o) => sum + o.netTotal, 0),
-        todayCashCollectedBDT: todayOrders.reduce((sum, o) => sum + o.paidAmount, 0),
+        todayTotalSalesBDT: todayOrders.reduce(
+          (sum, o) => sum + Math.max(0, (Number(o.netTotal) || 0) - (Number(o.returnAmount) || 0)),
+          0
+        ),
+        todayCashCollectedBDT: todayOrders.reduce((sum, o) => sum + (Number(o.paidAmount) || 0), 0),
       },
       topDebtorShops: [...shops]
-        .sort((a, b) => b.previousDue - a.previousDue)
+        .sort((a, b) => (Number(b.previousDue) || 0) - (Number(a.previousDue) || 0))
         .slice(0, 5)
-        .map((s) => ({ name: s.name, owner: s.ownerName, route: s.routeArea, dueBDT: s.previousDue })),
+        .map((s) => ({ name: s.name, owner: s.ownerName, route: s.routeArea, dueBDT: Number(s.previousDue) || 0 })),
       criticalLowStockItems: lowStock.map((p) => ({
         name: p.banglaName,
         stock: p.stock,
@@ -174,7 +183,7 @@ export const AiAdvisorView: React.FC<AiAdvisorViewProps> = ({
           <div className="shrink-0 bg-white/10 backdrop-blur-md rounded-xl p-3 border border-white/10 text-xs space-y-1">
             <p className="text-purple-200 font-medium">রিয়েল-টাইম মার্কেট ডাটাবেজ:</p>
             <p className="text-white font-bold">
-              • {shops.length}টি দোকান | ৳{shops.reduce((s, sh) => s + sh.previousDue, 0).toLocaleString()} বকেয়া
+              • {shops.length}টি দোকান | ৳{shops.reduce((s, sh) => s + (Number(sh.previousDue) || 0), 0).toLocaleString()} বকেয়া
             </p>
             <p className="text-white font-bold">• {products.length}টি ইনভেন্টরি SKU আইটেম</p>
           </div>

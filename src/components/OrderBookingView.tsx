@@ -663,9 +663,16 @@ export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
 
         const unit = data.selectedUnit || getEffectiveUnit(productId, prod);
 
-        // Trade offer logic: e.g. 1 free every 10 (or preserve manual trade offer when product has no auto-10 rule)
+        // Trade offer logic: only grant 1 free per 10 for explicit free-offer wording (ignore "১০% ছাড়" or "২১০ টাকা")
         let tradeOfferQty = 0;
-        if (prod.tradeOfferDesc?.includes('১০')) {
+        const hasTenFreeOffer = Boolean(
+          prod.tradeOfferDesc &&
+            !prod.tradeOfferDesc.includes('%') &&
+            /(?:^|[^\d০-৯])(?:১০|10)\s*(?:\+|টি|টা|পিসে?|কার্টুনে?|বক্সে?|কেজিতে?|ডজনে?|প্যাকেটে?|বস্তায়?|বস্তা)?\s*(?:এ|তে|নিলে|কিনলে)?\s*(?:১|1)\s*(?:টি|টা|পিস)?\s*(?:ফ্রি|free)/i.test(
+              prod.tradeOfferDesc
+            )
+        );
+        if (hasTenFreeOffer) {
           tradeOfferQty = qty >= 10 ? Math.floor(qty / 10) : 0;
         } else if (data.fallbackTradeOfferQty && editingOrder) {
           tradeOfferQty = data.fallbackTradeOfferQty;
@@ -715,7 +722,7 @@ export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
   // When editing an already DELIVERED memo, preserve & allow editing paidAmount / dueAmount accurately!
   const paidAmount = useMemo(() => {
     if (!isEditingDeliveredOrder) return 0;
-    const parsed = parseFloat(paidAmountInput);
+    const parsed = parseBanglaNumber(paidAmountInput, 0);
     if (isNaN(parsed) || parsed < 0) return 0;
     return Math.min(effectiveDeliverableBill, +(parsed).toFixed(2));
   }, [isEditingDeliveredOrder, paidAmountInput, effectiveDeliverableBill]);

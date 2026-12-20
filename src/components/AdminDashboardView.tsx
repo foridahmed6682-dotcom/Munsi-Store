@@ -864,10 +864,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
     validOrders.forEach((ord) => {
       if (!ord) return;
-      totalRevenue += Number(ord.netTotal) || 0;
-      totalReturns += Number(ord.returnAmount) || 0;
+      const ordNet = Number(ord.netTotal) || 0;
+      const ordReturn = Math.min(ordNet, Math.max(0, Number(ord.returnAmount) || 0));
+      totalRevenue += Math.max(0, ordNet - ordReturn);
+      totalReturns += ordReturn;
 
       const items = Array.isArray(ord.items) ? ord.items : [];
+      const returnedItemsList = Array.isArray(ord.returnedItems) ? ord.returnedItems : [];
+
       items.forEach((it) => {
         if (!it) return;
         const matchedProd =
@@ -904,6 +908,32 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             cost: itemCost,
             profit: itemProfit,
           });
+        }
+      });
+
+      // Deduct returned items from product revenue and deduct cost only for sellable (non-damaged) returns
+      returnedItemsList.forEach((ret) => {
+        if (!ret || !(Number(ret.quantity) > 0)) return;
+        const retQty = Number(ret.quantity) || 0;
+        const retRev = retQty * (Number(ret.unitPrice) || 0);
+        const matchedProd =
+          (products || []).find((p) => p && p.id === ret.productId) ||
+          (products || []).find((p) => p && ((p.banglaName && p.banglaName === ret.productName) || (p.name && p.name === ret.productName)));
+        const unitCost = matchedProd && typeof matchedProd.costPrice === 'number'
+          ? matchedProd.costPrice
+          : Math.round((Number(ret.unitPrice) || 0) * 0.88);
+        const isDamaged = ret.actionNote === 'ড্যামেজ / নষ্ট';
+        const retCostBack = isDamaged ? 0 : unitCost * retQty;
+
+        totalCostOfGoods = Math.max(0, totalCostOfGoods - retCostBack);
+
+        const key = ret.productId || ret.productName || 'unknown-item';
+        const prev = productProfitMap.get(key);
+        if (prev) {
+          prev.qtySold = Math.max(0, prev.qtySold - retQty);
+          prev.revenue = Math.max(0, prev.revenue - retRev);
+          prev.cost = Math.max(0, prev.cost - retCostBack);
+          prev.profit = prev.revenue - prev.cost;
         }
       });
     });
@@ -979,22 +1009,28 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
       const myOrders = monthOrders.filter((o) => {
         if (!o) return false;
-        const matchName =
-          Boolean(o.bookedByName && staff.name && String(o.bookedByName).toLowerCase().includes(staff.name.toLowerCase()));
-        const matchRoleOnly =
-          staffMap.size <= 2 && o.bookedByRole === staff.role;
-        return matchName || matchRoleOnly;
+        const bookedName = String(o.bookedByName || '').trim().toLowerCase();
+        const staffNameLower = String(staff.name || '').trim().toLowerCase();
+        if (bookedName && staffNameLower) {
+          return bookedName === staffNameLower || bookedName.includes(staffNameLower);
+        }
+        return !bookedName && o.bookedByRole === staff.role;
       });
 
-      const totalSales = myOrders.reduce((s, o) => s + (Number(o?.netTotal) || 0), 0);
-      const totalCashCollected = myOrders.reduce(
-        (s, o) => s + (o?.deliveryStatus === 'DELIVERED' ? Number(o?.paidAmount) || 0 : 0),
+      const deliveredMyOrders = myOrders.filter((o) => o?.deliveryStatus === 'DELIVERED');
+      const totalSales = myOrders.reduce(
+        (s, o) => s + Math.max(0, (Number(o?.netTotal) || 0) - (Number(o?.returnAmount) || 0)),
         0
       );
+      const deliveredSalesForCommission = deliveredMyOrders.reduce(
+        (s, o) => s + Math.max(0, (Number(o?.netTotal) || 0) - (Number(o?.returnAmount) || 0)),
+        0
+      );
+      const totalCashCollected = deliveredMyOrders.reduce((s, o) => s + (Number(o?.paidAmount) || 0), 0);
       const uniqueShopsVisited = new Set(myOrders.map((o) => o?.shopId || o?.shopName || 'unknown')).size;
       const achievementPercent =
-        monthlyTarget > 0 ? Math.min(100, Math.round((totalSales / monthlyTarget) * 100)) : 0;
-      const commissionEarned = Math.round((totalSales * commissionPercent) / 100);
+        monthlyTarget > 0 ? Math.min(100, Math.round((deliveredSalesForCommission / monthlyTarget) * 100)) : 0;
+      const commissionEarned = Math.round((deliveredSalesForCommission * commissionPercent) / 100);
 
       return {
         ...staff,
@@ -1046,11 +1082,17 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     const validShops = Array.isArray(shops) ? shops : [];
     const validProducts = Array.isArray(products) ? products : [];
 
-    const totalOrders = validOrders.length;
-    const deliveredOrders = validOrders.filter((o) => o?.deliveryStatus === 'DELIVERED').length;
-    const pendingOrders = validOrders.filter((o) => o?.deliveryStatus === 'PENDING').length;
-    const totalOrderAmount = validOrders.reduce((sum, o) => sum + (Number(o?.netTotal) || 0), 0);
-    const totalCashCollected = validOrders.reduce((sum, o) => sum + (Number(o?.paidAmount) || 0), 0);
+    const activeOrders = validOrders.filter((o) => o && o.deliveryStatus !== 'CANCELLED');
+    const totalOrders = activeOrders.length;
+    const deliveredOrders = activeOrders.filter((o) => o.deliveryStatus === 'DELIVERED').length;
+    const pendingOrders = activeOrders.filter((o) => o.deliveryStatus === 'PENDING').length;
+    const totalOrderAmount = activeOrders.reduce(
+      (sum, o) => sum + Math.max(0, (Number(o?.netTotal) || 0) - (Number(o?.returnAmount) || 0)),
+      0
+    );
+    const totalCashCollected = activeOrders
+      .filter((o) => o.deliveryStatus === 'DELIVERED')
+      .reduce((sum, o) => sum + (Number(o?.paidAmount) || 0), 0);
     const totalDueReceivable = validShops.reduce((sum, s) => sum + (Number(s?.previousDue) || 0), 0);
     const totalProductsCount = validProducts.length;
     const lowStockCount = validProducts.filter((p) => p && Number(p.stock) <= (Number(p.minStockAlert) || 5)).length;
@@ -4254,8 +4296,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
               <div className="p-3 bg-neutral-50 rounded-xl border border-neutral-200 space-y-1">
                 <span className="font-bold text-neutral-700 block">VAPID Private Key:</span>
-                <p className="font-mono text-[11px] text-neutral-600 break-all bg-white p-2 rounded-lg border border-neutral-200 select-all">
-                  C-khQdiWSBO48PyPafI97xUmbyRyQOQGDGuNFx7kd9A (সার্ভার সাইডে এনক্রিপ্টেড)
+                <p className="font-mono text-[11px] text-neutral-600 break-all bg-white p-2 rounded-lg border border-neutral-200">
+                  •••••••••••••••••••••••••••• (সার্ভার এনভায়রনমেন্টে সুরক্ষিত)
                 </p>
               </div>
             </div>

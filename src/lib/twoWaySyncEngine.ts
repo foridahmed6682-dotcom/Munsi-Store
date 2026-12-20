@@ -211,6 +211,31 @@ export async function smartLoadData(renderUI?: (orders: Order[]) => void): Promi
 }
 
 // ----------------------------------------------------------------------------
+// Helper: Recursively remove undefined fields (Firestore rejects undefined)
+// ----------------------------------------------------------------------------
+function stripUndefinedDeep<T>(value: T): T {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
+    return value;
+  }
+  const clean: Record<string, any> = {};
+  for (const [key, val] of Object.entries(value as Record<string, any>)) {
+    if (val !== undefined) {
+      clean[key] = stripUndefinedDeep(val);
+    }
+  }
+  return clean as T;
+}
+
+// ----------------------------------------------------------------------------
 // 4. Smart Order Save: Local-First + Background Push + Metadata Update
 // ----------------------------------------------------------------------------
 export async function smartSaveOrder(
@@ -221,13 +246,13 @@ export async function smartSaveOrder(
   const nowMs = Date.now();
   const nowIso = new Date().toISOString();
 
-  const finalOrder: Order = {
+  const finalOrder: Order = stripUndefinedDeep({
     ...orderData,
     id: orderData.id || `ord-${nowMs}-${Math.random().toString(36).substring(2, 7)}`,
     orderDate: orderData.orderDate || nowIso,
     updatedAt: nowIso,
     updatedAtMs: nowMs,
-  } as Order;
+  } as Order);
 
   // Step 1: Save to local IndexedDB first for instant UI responsiveness
   unblockDeletedEntityId('orders', finalOrder.id);
@@ -246,7 +271,7 @@ export async function smartSaveOrder(
       const orderRef = doc(firestoreDb, 'orders', finalOrder.id);
       const metaRef = doc(firestoreDb, 'metadata', 'global_state');
 
-      batch.set(orderRef, finalOrder);
+      batch.set(orderRef, stripUndefinedDeep(finalOrder));
       batch.set(metaRef, { lastGlobalUpdate: nowMs }, { merge: true });
 
       await batch.commit();
@@ -375,37 +400,103 @@ export async function backgroundSyncEngine(renderUI?: (orders: Order[]) => void)
     // ------------------------------------------------------------------------
     const outboxItems = await idb.getAll(STORE_OUTBOX);
     if (outboxItems && outboxItems.length > 0) {
-      const batch = writeBatch(firestoreDb);
+      const validItems: any[] = [];
+      const invalidQueueIds: IDBValidKey[] = [];
 
       for (const item of outboxItems) {
         if (item.action === 'UPSERT' && item.data?.id) {
-          const ref = doc(firestoreDb, item.collection || 'orders', item.data.id);
-          batch.set(ref, item.data);
+          validItems.push({ ...item, data: stripUndefinedDeep(item.data) });
         } else if (item.action === 'DELETE' && item.orderId) {
-          const ref = doc(firestoreDb, item.collection || 'orders', item.orderId);
-          const tRef = doc(firestoreDb, 'tombstones', item.orderId);
-          batch.delete(ref);
-          batch.set(tRef, {
-            id: item.orderId,
-            collection: item.collection || 'orders',
-            deletedAtMs: item.timestamp || syncStartTime,
-            deletedAtIso: new Date().toISOString(),
-          });
+          validItems.push(item);
+        } else if (item.queueId !== undefined) {
+          invalidQueueIds.push(item.queueId);
         }
       }
 
-      // Update global metadata
-      const metaRef = doc(firestoreDb, 'metadata', 'global_state');
-      batch.set(metaRef, { lastGlobalUpdate: syncStartTime }, { merge: true });
+      if (invalidQueueIds.length > 0) {
+        const cleanTx = idb.transaction(STORE_OUTBOX, 'readwrite');
+        for (const qId of invalidQueueIds) {
+          await cleanTx.store.delete(qId);
+        }
+        await cleanTx.done;
+      }
 
-      await batch.commit();
+      if (validItems.length > 0) {
+        try {
+          const batch = writeBatch(firestoreDb);
+          for (const item of validItems) {
+            if (item.action === 'UPSERT' && item.data?.id) {
+              const ref = doc(firestoreDb, item.collection || 'orders', item.data.id);
+              batch.set(ref, stripUndefinedDeep(item.data));
+            } else if (item.action === 'DELETE' && item.orderId) {
+              const ref = doc(firestoreDb, item.collection || 'orders', item.orderId);
+              const tRef = doc(firestoreDb, 'tombstones', item.orderId);
+              batch.delete(ref);
+              batch.set(tRef, {
+                id: item.orderId,
+                collection: item.collection || 'orders',
+                deletedAtMs: item.timestamp || syncStartTime,
+                deletedAtIso: new Date().toISOString(),
+              });
+            }
+          }
 
-      // Clear the outbox queue
-      const tx = idb.transaction(STORE_OUTBOX, 'readwrite');
-      await tx.store.clear();
-      await tx.done;
+          const metaRef = doc(firestoreDb, 'metadata', 'global_state');
+          batch.set(metaRef, { lastGlobalUpdate: syncStartTime }, { merge: true });
+          await batch.commit();
 
-      console.log(`[Outbox Flush] ${outboxItems.length} offline mutations synced to Firestore.`);
+          const tx = idb.transaction(STORE_OUTBOX, 'readwrite');
+          for (const item of validItems) {
+            if (item.queueId !== undefined) {
+              await tx.store.delete(item.queueId);
+            }
+          }
+          await tx.done;
+
+          console.log(`[Outbox Flush] ${validItems.length} offline mutations synced to Firestore.`);
+        } catch (batchErr) {
+          console.warn('[Outbox Batch Failed] Retrying items individually:', batchErr);
+          let syncedCount = 0;
+          for (const item of validItems) {
+            try {
+              const singleBatch = writeBatch(firestoreDb);
+              if (item.action === 'UPSERT' && item.data?.id) {
+                const ref = doc(firestoreDb, item.collection || 'orders', item.data.id);
+                singleBatch.set(ref, stripUndefinedDeep(item.data));
+              } else if (item.action === 'DELETE' && item.orderId) {
+                const ref = doc(firestoreDb, item.collection || 'orders', item.orderId);
+                const tRef = doc(firestoreDb, 'tombstones', item.orderId);
+                singleBatch.delete(ref);
+                singleBatch.set(tRef, {
+                  id: item.orderId,
+                  collection: item.collection || 'orders',
+                  deletedAtMs: item.timestamp || syncStartTime,
+                  deletedAtIso: new Date().toISOString(),
+                });
+              }
+              singleBatch.set(
+                doc(firestoreDb, 'metadata', 'global_state'),
+                { lastGlobalUpdate: Date.now() },
+                { merge: true }
+              );
+              await singleBatch.commit();
+              if (item.queueId !== undefined) {
+                await idb.delete(STORE_OUTBOX, item.queueId);
+              }
+              syncedCount++;
+            } catch (singleErr: any) {
+              const code = singleErr?.code || '';
+              if (code === 'invalid-argument' && item.queueId !== undefined) {
+                console.warn('[Outbox Poison Item Dropped]', item.queueId, singleErr);
+                await idb.delete(STORE_OUTBOX, item.queueId);
+              } else {
+                console.warn('[Outbox Item Deferred]', item.queueId, singleErr);
+              }
+            }
+          }
+          console.log(`[Outbox Fallback] Synced ${syncedCount}/${validItems.length} offline mutations.`);
+        }
+      }
     }
 
     // ------------------------------------------------------------------------

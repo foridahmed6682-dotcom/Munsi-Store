@@ -1434,11 +1434,16 @@ export function deleteAuthorizedEmail(id: string) {
 
 export function adjustStock(productId: string, quantityDelta: number) {
   const products = getProducts();
-  const product = products.find((p) => p.id === productId);
-  if (product) {
-    product.stock = Math.max(0, product.stock + quantityDelta);
-    saveProducts(products);
-  }
+  const nextProducts = products.map((p) => {
+    if (p.id === productId) {
+      return {
+        ...p,
+        stock: Math.max(0, +(Number(p.stock || 0) + quantityDelta).toFixed(2)),
+      };
+    }
+    return p;
+  });
+  saveProducts(nextProducts);
 }
 
 export function getShops(): Shop[] {
@@ -1538,18 +1543,26 @@ export function deleteShop(shopId: string) {
 
 export function updateShopDue(shopId: string, dueDelta: number): Shop | null {
   const shops = getShops();
-  const shop = shops.find((s) => s.id === shopId);
-  if (shop) {
-    const currentDue = Number(shop.previousDue) || 0;
-    const isOffline = typeof navigator !== 'undefined' ? !navigator.onLine : false;
-    shop.previousDue = Math.max(0, currentDue + dueDelta);
-    shop.lastVisitDate = getLocalDateISO();
-    shop.updatedAt = new Date().toISOString();
-    (shop as any)._isOfflinePending = isOffline;
-    saveShops(shops);
-    return shop;
+  let updatedShop: Shop | null = null;
+  const isOffline = typeof navigator !== 'undefined' ? !navigator.onLine : false;
+  const nextShops = shops.map((s) => {
+    if (s.id === shopId) {
+      const currentDue = Number(s.previousDue) || 0;
+      updatedShop = {
+        ...s,
+        previousDue: Math.max(0, +(currentDue + dueDelta).toFixed(2)),
+        lastVisitDate: getLocalDateISO(),
+        updatedAt: new Date().toISOString(),
+        _isOfflinePending: isOffline,
+      };
+      return updatedShop;
+    }
+    return s;
+  });
+  if (updatedShop) {
+    saveShops(nextShops);
   }
-  return null;
+  return updatedShop;
 }
 
 export function getOrders(): Order[] {

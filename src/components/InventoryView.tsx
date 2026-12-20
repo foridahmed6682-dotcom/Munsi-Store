@@ -595,7 +595,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     const rawCost = parseBanglaNumber(newCostPrice, -1);
     const costPriceNum = rawCost >= 0 ? rawCost : Math.max(0, Math.round(unitPriceNum * 0.9));
     const rawStock = newStock.trim() === '' ? (editingProduct ? editingProduct.stock : 50) : parseBanglaNumber(newStock, 0);
-    const stockNum = Math.max(0, Math.round(rawStock));
+    const stockNum = Math.max(0, Math.round(rawStock * 100) / 100);
     const minAlertNum = Math.max(1, Math.round(parseBanglaNumber(newMinAlert, 5)));
 
     const submittingProdId = editingProduct?.id || draftProductIdRef.current || `prod-${Date.now()}`;

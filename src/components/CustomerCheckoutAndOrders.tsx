@@ -387,9 +387,8 @@ export const SodaiOrdersView: React.FC<SodaiOrdersViewProps> = ({
         <div className="space-y-4">
           {orders.map((order) => {
             const isVerified =
-              order.paymentVerified ||
-              order.deliveryStatus === 'DELIVERED' ||
-              order.paidAmount >= order.netTotal;
+              Boolean(order.paymentVerified) ||
+              order.deliveryStatus === 'DELIVERED';
             const progressWidth =
               order.deliveryStatus === 'DELIVERED'
                 ? '100%'
@@ -440,7 +439,7 @@ export const SodaiOrdersView: React.FC<SodaiOrdersViewProps> = ({
                     </div>
                   </div>
                   <span className="text-2xl font-black text-[#E21E26]">
-                    ৳{order.netTotal.toLocaleString('en-IN')}
+                    ৳{Math.max(0, Number(order.netTotal || 0) - Number(order.returnAmount || 0)).toLocaleString('en-IN')}
                   </span>
                 </div>
 
