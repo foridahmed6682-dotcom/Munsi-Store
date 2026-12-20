@@ -286,6 +286,22 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
   const pendingTargetShopRef = useRef<{ shop: Shop; activateTurnByTurn: boolean } | null>(null);
   const lastAutoFitRouteRef = useRef<string | null>(null);
   const hasInitialFitRef = useRef<boolean>(false);
+  const routeRequestIdRef = useRef<number>(0);
+
+  const findClosestCoordIndex = (coords: [number, number][], lat: number, lng: number): number => {
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < coords.length; i++) {
+      const dLat = coords[i][0] - lat;
+      const dLng = coords[i][1] - lng;
+      const dSq = dLat * dLat + dLng * dLng;
+      if (dSq < bestDist) {
+        bestDist = dSq;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  };
 
   // 2-Second Live Navigation & Direction tracking
   const [isLiveTracking, setIsLiveTracking] = useState<boolean>(true);
@@ -648,15 +664,34 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
             "></div>
           </div>
         `,
-        iconSize: [30, 42],
-        iconAnchor: [15, 42],
+        iconSize: [0, 0],
+        iconAnchor: [0, 0],
       });
 
       const marker = L.marker([lat, lng], { icon: customIcon });
 
       marker.on('click', () => {
         setSelectedShopId(shop.id);
-        map.panTo([lat, lng], { animate: true });
+        setIsBottomCardMinimized(false);
+        const origin = userLocationRef.current;
+        if (origin) {
+          drawDirectionRoute({ ...shop, lat, lng }, false, origin);
+        } else {
+          // Clear stale polyline from previous shop while waiting for GPS
+          if (routePolylineRef.current && mapInstanceRef.current) {
+            mapInstanceRef.current.removeLayer(routePolylineRef.current);
+            routePolylineRef.current = null;
+          }
+          routeCoordinatesRef.current = [];
+          setTurnSteps([]);
+          setCurrentStepIndex(0);
+          setIsTurnByTurnActive(false);
+          setDirectionDistanceText(null);
+          setLiveDistanceMeters(null);
+          map.panTo([lat, lng], { animate: true });
+          pendingTargetShopRef.current = { shop: { ...shop, lat, lng }, activateTurnByTurn: false };
+          handleLocateMe();
+        }
       });
 
       marker.addTo(layer);
@@ -717,7 +752,6 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
                 display: flex;
                 align-items: center;
                 justify-content: center;
-                transform: translate(-50%, -50%);
               ">
                 <div style="
                   position: absolute;
@@ -760,7 +794,25 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
           ? calculateDistanceKm(prevPan.lat, prevPan.lng, latitude, longitude) * 1000
           : 999;
 
-        if (shouldCenter || (autoFollowRef.current && selectedShopRef.current && movedMeters >= 8)) {
+        if (shouldCenter) {
+          const activeShop = selectedShopRef.current;
+          if (activeShop && !pendingTargetShopRef.current) {
+            const [sLat, sLng] = resolveCoordsForShop(activeShop);
+            const bounds = L.latLngBounds([
+              [latitude, longitude],
+              [sLat, sLng],
+            ]);
+            map.fitBounds(bounds, {
+              paddingTopLeft: [40, 120],
+              paddingBottomRight: [40, 110],
+              maxZoom: 16,
+              animate: true,
+            });
+          } else if (!activeShop) {
+            map.setView([latitude, longitude], Math.max(map.getZoom(), 15), { animate: true });
+          }
+          lastPannedCoordsRef.current = nextOrigin;
+        } else if (autoFollowRef.current && selectedShopRef.current && movedMeters >= 8 && !pendingTargetShopRef.current) {
           map.panTo([latitude, longitude], { animate: true });
           lastPannedCoordsRef.current = nextOrigin;
         }
@@ -823,11 +875,13 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
         speakInstruction(`অভিনন্দন! আপনি ${currentSelectedShop.name}-এ পৌঁছে গেছেন।`, isVoiceMutedRef.current);
       }
 
-      // Smoothly update live polyline from device's live location to destination
+      // Smoothly update live polyline from device's live location to destination using nearest road vertex
       if (routePolylineRef.current && mapInstanceRef.current) {
         try {
-          if (routeCoordinatesRef.current && routeCoordinatesRef.current.length > 1) {
-            const upcoming = routeCoordinatesRef.current.slice(Math.max(0, activeStepIdx));
+          const fullCoords = routeCoordinatesRef.current;
+          if (fullCoords && fullCoords.length > 2) {
+            const nearestIdx = findClosestCoordIndex(fullCoords, latitude, longitude);
+            const upcoming = fullCoords.slice(nearestIdx);
             routePolylineRef.current.setLatLngs([[latitude, longitude], ...upcoming]);
           } else {
             routePolylineRef.current.setLatLngs([
@@ -933,21 +987,24 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
     };
   }, [isLiveTracking, selectedShop?.id]);
 
-  // Locate User with multi-stage fallback
-  const handleLocateMe = () => {
+  // Locate User with multi-stage fallback & auto-center (or fit user + shop route)
+  const handleLocateMe = (centerCamera = true) => {
     setIsLocating(true);
     setLocationError(null);
 
     const tryIPFallback = async () => {
       try {
-        const res = await fetch('https://get.geojs.io/v1/ip/geo.json');
+        const res = await fetch('https://get.geojs.io/v1/ip/geo.json', {
+          signal: AbortSignal.timeout(6000),
+        });
         if (res.ok) {
           const data = await res.json();
           const ipLat = parseFloat(data.latitude);
           const ipLng = parseFloat(data.longitude);
           if (!isNaN(ipLat) && !isNaN(ipLng)) {
             setIsLocating(false);
-            applyUserLocationOnMap(ipLat, ipLng);
+            setLocationError('ফোনের GPS বন্ধ থাকায় আনুমানিক নেটওয়ার্ক অবস্থান দেখানো হচ্ছে। সঠিক রুটের জন্য GPS অন করুন।');
+            applyUserLocationOnMap(ipLat, ipLng, 0, centerCamera);
             return;
           }
         }
@@ -955,10 +1012,10 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
         // ignore
       }
       setIsLocating(false);
-      setLocationError('লোকেশন পাওয়া যায়নি। অনুগ্রহ করে ডিভাইসের GPS অন করুন।');
+      setLocationError('লোকেশন পাওয়া যায়নি। অনুগ্রহ করে ডিভাইসের GPS অন ও ব্রাউজার লোকেশন অনুমতি চালু করুন।');
     };
 
-    if (!navigator.geolocation) {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
       tryIPFallback();
       return;
     }
@@ -966,13 +1023,15 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         setIsLocating(false);
-        applyUserLocationOnMap(pos.coords.latitude, pos.coords.longitude);
+        setLocationError(null);
+        applyUserLocationOnMap(pos.coords.latitude, pos.coords.longitude, 0, centerCamera);
       },
       () => {
         navigator.geolocation.getCurrentPosition(
           (pos2) => {
             setIsLocating(false);
-            applyUserLocationOnMap(pos2.coords.latitude, pos2.coords.longitude);
+            setLocationError(null);
+            applyUserLocationOnMap(pos2.coords.latitude, pos2.coords.longitude, 0, centerCamera);
           },
           () => {
             tryIPFallback();
@@ -980,7 +1039,7 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
           { enableHighAccuracy: false, timeout: 8000, maximumAge: 300000 }
         );
       },
-      { enableHighAccuracy: true, timeout: 6000, maximumAge: 60000 }
+      { enableHighAccuracy: true, timeout: 6000, maximumAge: 30000 }
     );
   };
 
@@ -1082,7 +1141,7 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
     setIsRoutingLoading(true);
     try {
       const url = `https://router.project-osrm.org/route/v1/driving/${startLng},${startLat};${destLng},${destLat}?overview=full&geometries=geojson&steps=true`;
-      const res = await fetch(url);
+      const res = await fetch(url, { signal: AbortSignal.timeout(7000) });
       if (!res.ok) throw new Error('OSRM API status ' + res.status);
       const data = await res.json();
       if (data.routes && data.routes.length > 0) {
@@ -1203,6 +1262,8 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
       return;
     }
 
+    const requestId = ++routeRequestIdRef.current;
+
     const { coordinates, steps } = await fetchRoadRouteAndSteps(
       origin.lat,
       origin.lng,
@@ -1211,12 +1272,20 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
       shop.name
     );
 
+    // Ignore stale response if user switched to another shop while fetching
+    if (requestId !== routeRequestIdRef.current) return;
+
     routeCoordinatesRef.current = coordinates;
 
     if (!mapInstanceRef.current || !mapContainerRef.current) return;
     const currentMap = mapInstanceRef.current;
 
     try {
+      if (routePolylineRef.current) {
+        currentMap.removeLayer(routePolylineRef.current);
+        routePolylineRef.current = null;
+      }
+
       const polyline = L.polyline(coordinates, {
         color: '#059669',
         weight: 6,
@@ -1228,7 +1297,14 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
       polyline.addTo(currentMap);
       routePolylineRef.current = polyline;
 
-      currentMap.fitBounds(polyline.getBounds(), { padding: [70, 70], maxZoom: 17 });
+      // Remember this origin so the next 2s GPS tick does not immediately wipe out fitBounds
+      lastPannedCoordsRef.current = origin;
+
+      currentMap.fitBounds(polyline.getBounds(), {
+        paddingTopLeft: [40, 125],
+        paddingBottomRight: [40, 110],
+        maxZoom: 17,
+      });
     } catch {}
 
     setTurnSteps(steps);
@@ -1280,27 +1356,42 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
     }
   };
 
-  // Focus a specific shop on the map
+  // Focus a specific shop on the map & show route from current GPS location
   const handleFocusShop = (shop: Shop) => {
     setSelectedShopId(shop.id);
     setIsBottomCardMinimized(false);
     const [sLat, sLng] = resolveCoordsForShop(shop);
-    if (mapInstanceRef.current) {
-      mapInstanceRef.current.setView([sLat, sLng], 16, { animate: true });
-    }
     const origin = userLocationRef.current;
     if (origin) {
       const dist = calculateDistanceKm(origin.lat, origin.lng, sLat, sLng);
       const text = dist < 1 ? `${Math.round(dist * 1000)} মিটার` : `${dist.toFixed(2)} কিমি`;
       setDirectionDistanceText(text);
-      drawDirectionRoute({ ...shop, lat: sLat, lng: sLng }, true, origin);
+      drawDirectionRoute({ ...shop, lat: sLat, lng: sLng }, false, origin);
+    } else {
+      // Clear stale polyline from any previously selected shop and fetch GPS
+      if (routePolylineRef.current && mapInstanceRef.current) {
+        mapInstanceRef.current.removeLayer(routePolylineRef.current);
+        routePolylineRef.current = null;
+      }
+      routeCoordinatesRef.current = [];
+      setTurnSteps([]);
+      setCurrentStepIndex(0);
+      setIsTurnByTurnActive(false);
+      setDirectionDistanceText(null);
+      setLiveDistanceMeters(null);
+      if (mapInstanceRef.current) {
+        mapInstanceRef.current.setView([sLat, sLng], 16, { animate: true });
+      }
+      pendingTargetShopRef.current = { shop: { ...shop, lat: sLat, lng: sLng }, activateTurnByTurn: false };
+      handleLocateMe(true);
     }
   };
 
-  // Get Safe Google Maps Turn-by-Turn GPS Navigation URL
+  // Get Safe Google Maps Turn-by-Turn GPS Navigation URL (uses ref for immediate fresh GPS origin)
   const getDirectionsUrl = (shop: Shop) => {
     const [sLat, sLng] = resolveCoordsForShop(shop);
-    const originParam = userLocation ? `&origin=${userLocation.lat},${userLocation.lng}` : '';
+    const freshOrigin = userLocationRef.current || userLocation;
+    const originParam = freshOrigin ? `&origin=${freshOrigin.lat},${freshOrigin.lng}` : '';
     return `https://www.google.com/maps/dir/?api=1&destination=${sLat},${sLng}${originParam}&dir_action=navigate`;
   };
 
@@ -1352,9 +1443,10 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
         <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
           {/* Live GPS Locate button */}
           <button
-            onClick={handleLocateMe}
+            type="button"
+            onClick={() => handleLocateMe(true)}
             disabled={isLocating}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold shadow-xs transition-all disabled:opacity-50"
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold shadow-xs transition-all disabled:opacity-50 cursor-pointer"
           >
             <LocateFixed className={`w-4 h-4 ${isLocating ? 'animate-spin' : ''}`} />
             <span>{isLocating ? 'লোকেশন ট্র্যাকিং...' : 'আমার অবস্থান (GPS)'}</span>
@@ -1870,6 +1962,12 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
                     <MapPin className="w-3 h-3 text-neutral-400 shrink-0" />
                     {selectedShop.address}
                   </p>
+                  {!hasValidCoords(selectedShop.lat, selectedShop.lng) && (
+                    <p className="text-[10.5px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 mt-1 inline-flex items-center gap-1">
+                      <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
+                      <span>আনুমানিক লোকেশন দেখানো হচ্ছে—দোকানে দাঁড়িয়ে নিচের "জিপিএস পিন" চাপুন।</span>
+                    </p>
+                  )}
                 </div>
 
                 {/* Card Header Actions: Minimize to see map vs Close */}

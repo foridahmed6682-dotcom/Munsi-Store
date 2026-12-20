@@ -20,6 +20,8 @@ import {
   RotateCcw,
   Maximize2,
   Edit3,
+  LayoutGrid,
+  List,
 } from 'lucide-react';
 import { Product, Shop, OrderItem, PaymentMethod, Route, Order, ReturnedOrderItem } from '../types';
 import { AddShopModal } from './AddShopModal';
@@ -82,6 +84,67 @@ export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('DUE');
   const [paidAmountInput, setPaidAmountInput] = useState<string>('');
   const [orderNotes, setOrderNotes] = useState<string>('');
+
+  // UI/UX view preferences
+  const [viewMode, setViewMode] = useState<'list' | 'grid'>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = window.localStorage.getItem('munsi_order_view_mode');
+      if (saved === 'grid' || saved === 'list') return saved;
+    }
+    return 'list';
+  });
+  const [isShopSelectorExpanded, setIsShopSelectorExpanded] = useState<boolean>(false);
+  const [undoRemovedItem, setUndoRemovedItem] = useState<{
+    productId: string;
+    entry: CartEntry;
+    name: string;
+  } | null>(null);
+  const undoTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem('munsi_order_view_mode', viewMode);
+    }
+  }, [viewMode]);
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current) {
+        clearTimeout(undoTimerRef.current);
+      }
+    };
+  }, []);
+
+  const triggerUndoToast = (productId: string, entry: CartEntry, name: string) => {
+    setUndoRemovedItem({ productId, entry, name });
+    if (undoTimerRef.current) {
+      clearTimeout(undoTimerRef.current);
+    }
+    undoTimerRef.current = setTimeout(() => {
+      setUndoRemovedItem(null);
+    }, 4500);
+  };
+
+  const handleUndoRemove = () => {
+    if (!undoRemovedItem) return;
+    setCart((prev) => ({
+      ...prev,
+      [undoRemovedItem.productId]: undoRemovedItem.entry,
+    }));
+    if (undoTimerRef.current) {
+      clearTimeout(undoTimerRef.current);
+    }
+    setUndoRemovedItem(null);
+  };
+
+  const hasTenFreeOfferRule = (desc?: string): boolean =>
+    Boolean(
+      desc &&
+        !desc.includes('%') &&
+        /(?:^|[^\d০-৯])(?:১০|10)\s*(?:\+|টি|টা|পিসে?|কার্টুনে?|বক্সে?|কেজিতে?|ডজনে?|প্যাকেটে?|বস্তায়?|বস্তা)?\s*(?:এ|তে|নিলে|কিনলে)?\s*(?:১|1)\s*(?:টি|টা|পিস)?\s*(?:ফ্রি|free)/i.test(
+          desc
+        )
+    );
 
   const lastLoadedEditKeyRef = React.useRef<string | null>(null);
   const wasEditingRef = React.useRef<boolean>(false);
@@ -752,6 +815,7 @@ export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
         if (!current) return prev;
         const nextQty = current.quantity + delta;
         if (nextQty <= 0) {
+          triggerUndoToast(productId, current, current.fallbackName || productId);
           const copy = { ...prev };
           delete copy[productId];
           return copy;
@@ -773,6 +837,9 @@ export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
       const nextQty = current.quantity + delta;
 
       if (nextQty <= 0) {
+        if (current.quantity > 0) {
+          triggerUndoToast(productId, current, prod.banglaName || prod.name);
+        }
         const copy = { ...prev };
         delete copy[productId];
         return copy;
@@ -943,7 +1010,7 @@ export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-3 sm:px-4 py-4 space-y-4">
+    <div className="max-w-7xl mx-auto px-2.5 sm:px-4 pt-3 pb-36 md:pb-24 lg:pb-6 space-y-2.5 sm:space-y-3">
       {/* Edit Mode Top Prominent Banner */}
       {editingOrder && (
         <div className="bg-linear-to-r from-amber-50 to-orange-50 border-2 border-amber-400 rounded-2xl p-4 shadow-md flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 animate-in fade-in">
@@ -1032,147 +1099,182 @@ export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
           </button>
         </div>
       )}
-      {/* Top Shop Selector & Quick Info Bar - Unlocked (Normal flow) */}
-      <div className="bg-white rounded-2xl shadow-sm border border-neutral-200/90 p-3 sm:p-4 transition-all">
-        <div className="flex flex-col md:flex-row gap-3 items-start md:items-center justify-between pb-3 border-b border-neutral-200">
-          <div className="w-full md:w-auto flex-1">
-            <div className="flex items-center justify-between mb-1.5">
-              <label className="text-xs font-bold text-neutral-700 flex items-center gap-1.5">
-                <Store className="w-4 h-4 text-emerald-700" />
-                অর্ডার নেওয়ার দোকান নির্বাচন করুন:
-              </label>
-              <div className="flex items-center gap-2">
-                <button
-                  id="header-cart-btn"
-                  type="button"
-                  onClick={() => setIsCartDrawerOpen(true)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-800 hover:bg-emerald-700 active:bg-emerald-900 text-white rounded-xl text-xs font-bold shadow-xs transition-all cursor-pointer"
-                  title="অর্ডার কাটুন / কার্ট দেখুন"
-                >
-                  <ShoppingBag className="w-3.5 h-3.5 text-emerald-200" />
-                  <span>অর্ডার কাটুন</span>
-                  <span className="bg-emerald-950 text-white text-[10px] font-black px-1.5 py-0.5 rounded-full min-w-[18px] text-center">
-                    {totalCartItemCount}
-                  </span>
-                  <span className="font-extrabold border-l border-emerald-600 pl-1.5 text-[11px]">
-                    ৳{netTotal.toLocaleString()}
-                  </span>
-                </button>
+      {/* Top Shop Selector & Quick Info Bar — Compact 1-line when selected */}
+      <div className="bg-white rounded-2xl shadow-sm border border-neutral-200/90 p-2.5 sm:p-3 transition-all">
+        {selectedShop && !isShopSelectorExpanded ? (
+          <div className="space-y-2">
+            {/* Compact 1-Line Active Shop Bar */}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                <div className="w-9 h-9 rounded-xl bg-emerald-50 border border-emerald-200/80 flex items-center justify-center shrink-0">
+                  <Store className="w-4 h-4 text-emerald-800" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h3 className="font-extrabold text-sm text-neutral-900 truncate leading-tight">
+                    {selectedShop.name}
+                  </h3>
+                  <div className="flex items-center gap-1.5 text-[11px] text-neutral-500 leading-tight mt-0.5 flex-wrap">
+                    <span className="truncate max-w-[120px] sm:max-w-none">
+                      {selectedShop.routeArea || 'রুট নেই'}
+                    </span>
+                    <span>•</span>
+                    {(Number(selectedShop.previousDue) || 0) > 0 ? (
+                      <span
+                        className={`font-bold flex items-center gap-0.5 ${
+                          (Number(selectedShop.previousDue) || 0) > 8000
+                            ? 'text-rose-700'
+                            : 'text-amber-700'
+                        }`}
+                      >
+                        {(Number(selectedShop.previousDue) || 0) > 8000 && (
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                        )}
+                        বকেয়া: ৳{(Number(selectedShop.previousDue) || 0).toLocaleString()}
+                      </span>
+                    ) : (
+                      <span className="text-emerald-700 font-semibold">নগদ</span>
+                    )}
+                  </div>
+                </div>
+              </div>
 
+              <div className="flex items-center gap-1.5 shrink-0">
+                {selectedShop.phone && (
+                  <a
+                    href={`tel:${selectedShop.phone}`}
+                    className="w-8 h-8 rounded-xl bg-neutral-100 hover:bg-neutral-200 text-neutral-700 flex items-center justify-center border border-neutral-200 transition-colors"
+                    title={`কল করুন: ${selectedShop.phone}`}
+                  >
+                    <Phone className="w-3.5 h-3.5" />
+                  </a>
+                )}
                 <button
+                  type="button"
+                  onClick={() => setIsShopSelectorExpanded(true)}
+                  className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-neutral-50 text-neutral-800 border border-neutral-300 text-xs font-bold whitespace-nowrap cursor-pointer transition-colors"
+                >
+                  বদলান
+                </button>
+                <button
+                  type="button"
                   onClick={() => setIsAddShopModalOpen(true)}
-                  className="flex items-center gap-1 px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-semibold cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold whitespace-nowrap flex items-center gap-0.5 cursor-pointer transition-colors"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>+ নতুন দোকান</span>
+                  <span>নতুন</span>
                 </button>
               </div>
             </div>
 
-            <div className="space-y-2">
-              {/* Shop typing search bar */}
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-neutral-400" />
-                <input
-                  type="text"
-                  value={shopSearch}
-                  onChange={(e) => setShopSearch(e.target.value)}
-                  placeholder="দোকানের নাম, প্রোপ্রাইটর বা ফোন নম্বর লিখে খুঁজুন..."
-                  className="w-full text-xs pl-8 pr-3 py-1.5 rounded-xl border border-neutral-300 focus:outline-hidden focus:ring-2 focus:ring-emerald-600 text-neutral-900 bg-white"
-                />
-                {shopSearch && (
+            {/* 1-Click Repeat Last Order Slim Strip */}
+            {lastShopOrder && (
+              <button
+                type="button"
+                onClick={handleRepeatLastOrder}
+                className="w-full py-1.5 px-3 rounded-xl bg-teal-50/70 hover:bg-teal-100 text-teal-900 border border-teal-200 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                title={`সর্বশেষ মেমো #${lastShopOrder.memoNumber} (${lastShopOrder.items.length}টি পণ্য, ৳${lastShopOrder.netTotal}) এক ক্লিকে কার্টে কপি করুন`}
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-teal-700" />
+                <span>আগের অর্ডার কপি করুন ({lastShopOrder.items.length} পদ)</span>
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-bold text-neutral-800 flex items-center gap-1.5">
+                <Store className="w-4 h-4 text-emerald-700 shrink-0" />
+                <span>দোকান নির্বাচন করুন</span>
+              </label>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setIsAddShopModalOpen(true)}
+                  className="flex items-center gap-1 px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-bold whitespace-nowrap cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>নতুন দোকান</span>
+                </button>
+                {selectedShop && (
                   <button
                     type="button"
-                    onClick={() => setShopSearch('')}
-                    className="absolute right-3 top-1.5 text-xs text-neutral-400 hover:text-neutral-600 p-0.5"
+                    onClick={() => setIsShopSelectorExpanded(false)}
+                    className="p-1.5 rounded-xl bg-neutral-100 hover:bg-neutral-200 text-neutral-700 cursor-pointer"
+                    title="বন্ধ করুন"
                   >
-                    ক্লিয়ার
+                    <X className="w-4 h-4" />
                   </button>
                 )}
               </div>
+            </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {/* Route Filter */}
-                <select
-                  value={routeFilter}
-                  onChange={(e) => setRouteFilter(e.target.value)}
-                  className="w-full text-xs py-2 px-2.5 bg-neutral-50 border border-neutral-300 rounded-xl focus:ring-2 focus:ring-emerald-500 font-medium text-neutral-800"
+            {/* Shop typing search bar */}
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-neutral-400" />
+              <input
+                type="text"
+                value={shopSearch}
+                onChange={(e) => setShopSearch(e.target.value)}
+                placeholder="দোকানের নাম, প্রোপ্রাইটর বা ফোন নম্বর লিখে খুঁজুন..."
+                className="w-full text-xs pl-8 pr-12 py-2 rounded-xl border border-neutral-300 focus:outline-hidden focus:ring-2 focus:ring-emerald-600 text-neutral-900 bg-white"
+              />
+              {shopSearch && (
+                <button
+                  type="button"
+                  onClick={() => setShopSearch('')}
+                  className="absolute right-2.5 top-1.5 text-xs text-neutral-400 hover:text-neutral-600 p-0.5 cursor-pointer"
                 >
-                  <option value="all">সব রুট / এলাকা ({shops.length} দোকান)</option>
-                  {availableRouteNames.map((r) => (
-                    <option key={r} value={r}>
-                      {r}
-                    </option>
-                  ))}
-                </select>
+                  ক্লিয়ার
+                </button>
+              )}
+            </div>
 
-                {/* Shop Dropdown */}
-                <select
-                  value={selectedShop?.id || ''}
-                  onChange={(e) => setSelectedShopId(e.target.value)}
-                  className="w-full text-xs py-2 px-2.5 bg-neutral-50 border border-neutral-300 rounded-xl font-bold text-neutral-900 focus:ring-2 focus:ring-emerald-600"
-                >
-                  {filteredShops.length === 0 ? (
-                    <option value="">এই রুটে কোনো দোকান পাওয়া যায়নি</option>
-                  ) : (
-                    filteredShops.map((s) => {
-                      const sDue = Number(s.previousDue) || 0;
-                      return (
-                        <option key={s.id} value={s.id}>
-                          {s.name} ({s.ownerName || 'মালিক'}) {sDue > 0 ? `- বাকী: ৳${sDue}` : '- নগদ'}
-                        </option>
-                      );
-                    })
-                  )}
-                </select>
-              </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {/* Route Filter */}
+              <select
+                value={routeFilter}
+                onChange={(e) => setRouteFilter(e.target.value)}
+                className="w-full text-xs py-2 px-2.5 bg-neutral-50 border border-neutral-300 rounded-xl focus:ring-2 focus:ring-emerald-500 font-medium text-neutral-800"
+              >
+                <option value="all">সব রুট / এলাকা ({shops.length} দোকান)</option>
+                {availableRouteNames.map((r) => (
+                  <option key={r} value={r}>
+                    {r}
+                  </option>
+                ))}
+              </select>
+
+              {/* Shop Dropdown */}
+              <select
+                value={selectedShop?.id || ''}
+                onChange={(e) => {
+                  setSelectedShopId(e.target.value);
+                  if (e.target.value) {
+                    setIsShopSelectorExpanded(false);
+                  }
+                }}
+                className="w-full text-xs py-2 px-2.5 bg-neutral-50 border border-neutral-300 rounded-xl font-bold text-neutral-900 focus:ring-2 focus:ring-emerald-600"
+              >
+                {filteredShops.length === 0 ? (
+                  <option value="">এই রুটে কোনো দোকান পাওয়া যায়নি</option>
+                ) : (
+                  filteredShops.map((s) => {
+                    const sDue = Number(s.previousDue) || 0;
+                    return (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({s.ownerName || 'মালিক'}) {sDue > 0 ? `- বাকী: ৳${sDue}` : '- নগদ'}
+                      </option>
+                    );
+                  })
+                )}
+              </select>
             </div>
           </div>
-        </div>
+        )}
 
-        {/* Selected Shop Info Card */}
-        {selectedShop && (
-          <div className="mt-3 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="font-bold text-sm text-neutral-900">{selectedShop.name}</span>
-                <span className="text-neutral-500">|</span>
-                <span className="text-neutral-600 flex items-center gap-1">
-                  <Phone className="w-3 h-3 text-neutral-400" /> {selectedShop.phone}
-                </span>
-                <span className="hidden sm:inline text-neutral-500">|</span>
-                <span className="hidden sm:inline text-neutral-500">{selectedShop.address}</span>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                {/* Tool #5: 1-Click Repeat Last Order Button */}
-                {lastShopOrder && (
-                  <button
-                    type="button"
-                    onClick={handleRepeatLastOrder}
-                    className="px-3 py-1 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-300 font-extrabold text-xs flex items-center gap-1.5 cursor-pointer transition-colors shadow-2xs"
-                    title={`সর্বশেষ মেমো #${lastShopOrder.memoNumber} (${lastShopOrder.items.length}টি পণ্য, ৳${lastShopOrder.netTotal}) এক ক্লিকে কার্টে কপি করুন`}
-                  >
-                    <RotateCcw className="w-3.5 h-3.5 text-teal-700" />
-                    <span>আগের অর্ডার কপি করুন ({lastShopOrder.items.length} পদ)</span>
-                  </button>
-                )}
-
-                {(Number(selectedShop.previousDue) || 0) > 0 && (
-                  <div
-                    className={`px-3 py-1 rounded-xl font-bold flex items-center gap-1.5 ${
-                      (Number(selectedShop.previousDue) || 0) > 8000
-                        ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                        : 'bg-amber-50 text-amber-800 border border-amber-200'
-                    }`}
-                  >
-                    {(Number(selectedShop.previousDue) || 0) > 8000 && <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />}
-                    <span>পূর্বের বকেয়া: ৳{(Number(selectedShop.previousDue) || 0).toLocaleString()}</span>
-                  </div>
-                )}
-              </div>
-            </div>
-
+        {/* Notices & Return Follow-up */}
+        {selectedShop && (repeatNotice || (lastShopOrder && ((lastShopOrder.returnAmount || 0) > 0 || (lastShopOrder.returnedItems && lastShopOrder.returnedItems.length > 0) || (lastShopOrder.returnReason && lastShopOrder.returnReason.trim() !== '')))) && (
+          <div className="mt-2.5 space-y-2">
             {repeatNotice && (
               <div className="px-3 py-2 rounded-xl bg-teal-900 text-white text-xs font-bold flex items-center justify-between animate-in fade-in">
                 <div className="flex items-center gap-2">
@@ -1275,69 +1377,87 @@ export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
         )}
       </div>
 
-      {/* Main Layout: Product Catalog (Left) + Cart & Order Summary (Right) */}
+      {/* Main Layout: Product Catalog (Left) + Cart & Order Summary (Right on Desktop) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Left: Product Catalog */}
-        <div className="lg:col-span-7 xl:col-span-8 space-y-3">
-          {/* Catalog Controls - Sticky Locked Search & Categories */}
-          <div className="sticky top-[52px] sm:top-[56px] md:top-[98px] z-20 bg-white/98 backdrop-blur-md p-3 rounded-2xl shadow-sm border border-neutral-200/90 space-y-2 transition-all">
+        <div className="lg:col-span-7 xl:col-span-8 space-y-2.5">
+          {/* Catalog Controls - Sticky Search, List/Grid Toggle & Clean Categories */}
+          <div className="sticky top-[52px] sm:top-[56px] md:top-[98px] z-20 bg-white/98 backdrop-blur-md p-2.5 sm:p-3 rounded-2xl shadow-sm border border-neutral-200/90 space-y-2 transition-all">
             <div className="flex items-center gap-2">
               <div className="relative flex-1">
-                <Search className="w-4 h-4 absolute left-3 top-3 text-neutral-400" />
+                <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
                 <input
                   type="text"
                   value={productSearch}
                   onChange={(e) => setProductSearch(e.target.value)}
-                  placeholder="পণ্য বা ব্র্যান্ড খুঁজুন... (তেল, চিনি, আটা, সাবান, ইত্যাদি)"
-                  className="w-full text-xs pl-9 pr-3 py-2 rounded-xl border border-neutral-300 focus:outline-hidden focus:ring-2 focus:ring-emerald-600 text-neutral-900 bg-white"
+                  placeholder="পণ্য বা ব্র্যান্ড খুঁজুন..."
+                  className="w-full text-xs sm:text-sm pl-9 pr-12 py-2 rounded-xl border border-neutral-300 focus:outline-hidden focus:ring-2 focus:ring-emerald-600 text-neutral-900 bg-white"
                 />
                 {productSearch && (
                   <button
                     type="button"
                     onClick={() => setProductSearch('')}
-                    className="absolute right-3 top-2.5 text-xs text-neutral-400 hover:text-neutral-600 cursor-pointer"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-neutral-400 hover:text-neutral-600 cursor-pointer"
                   >
                     ক্লিয়ার
                   </button>
                 )}
               </div>
-              {/* Quick Compact Cart Button on Mobile/Tablet when sticky */}
-              <button
-                type="button"
-                onClick={() => setIsCartDrawerOpen(true)}
-                className="lg:hidden flex items-center gap-1.5 px-3 py-2 bg-emerald-800 hover:bg-emerald-700 active:bg-emerald-900 text-white rounded-xl text-xs font-bold shrink-0 shadow-xs cursor-pointer"
-                title="অর্ডার কাটুন / কার্ট দেখুন"
+
+              {/* Segmented List / Grid View Switch */}
+              <div
+                className="flex items-center bg-neutral-100 border border-neutral-200 rounded-xl p-0.5 shrink-0"
+                role="group"
+                aria-label="পণ্য দেখার ধরন"
               >
-                <ShoppingBag className="w-3.5 h-3.5 text-emerald-200" />
-                <span className="hidden sm:inline">অর্ডার কাটুন</span>
-                <span className="bg-emerald-950 text-white text-[10px] font-black px-1.5 py-0.5 rounded-full min-w-[18px] text-center">
-                  {totalCartItemCount}
-                </span>
-                <span className="font-extrabold border-l border-emerald-600 pl-1 text-[11px]">
-                  ৳{netTotal.toLocaleString()}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('list')}
+                  className={`p-1.5 rounded-lg transition-all cursor-pointer ${
+                    viewMode === 'list'
+                      ? 'bg-emerald-800 text-white shadow-2xs'
+                      : 'text-neutral-500 hover:text-neutral-800'
+                  }`}
+                  title="কম্প্যাক্ট লিস্ট ভিউ"
+                  aria-label="লিস্ট ভিউ"
+                >
+                  <List className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('grid')}
+                  className={`p-1.5 rounded-lg transition-all cursor-pointer ${
+                    viewMode === 'grid'
+                      ? 'bg-emerald-800 text-white shadow-2xs'
+                      : 'text-neutral-500 hover:text-neutral-800'
+                  }`}
+                  title="বড় ছবির গ্রিড ভিউ"
+                  aria-label="গ্রিড ভিউ"
+                >
+                  <LayoutGrid className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
-            {/* Category Chips */}
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar text-xs">
+            {/* Category Chips (no scrollbar) */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar text-xs">
               <button
                 type="button"
                 onClick={() => setSelectedCategory('all')}
-                className={`px-3 py-1 rounded-lg shrink-0 font-medium transition-colors cursor-pointer ${
+                className={`px-3 py-1 rounded-full shrink-0 font-medium transition-colors cursor-pointer ${
                   selectedCategory === 'all'
                     ? 'bg-emerald-800 text-white font-bold'
                     : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200'
                 }`}
               >
-                সকল ক্যাটাগরি ({products.length})
+                সকল ({products.length})
               </button>
               {categories.map((cat) => (
                 <button
                   type="button"
                   key={cat}
                   onClick={() => setSelectedCategory(cat)}
-                  className={`px-3 py-1 rounded-lg shrink-0 font-medium transition-colors cursor-pointer ${
+                  className={`px-3 py-1 rounded-full shrink-0 font-medium transition-colors cursor-pointer ${
                     selectedCategory === cat
                       ? 'bg-emerald-800 text-white font-bold'
                       : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200'
@@ -1349,170 +1469,377 @@ export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
             </div>
           </div>
 
-          {/* Product Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {filteredProducts.map((prod) => {
-              const inCartQty = cart[prod.id]?.quantity || 0;
-              const currentUnit = getEffectiveUnit(prod.id, prod);
-              const maxStock = getMaxStockForUnit(prod, currentUnit);
-              const currentPrice = cart[prod.id]?.unitPrice ?? getDefaultPriceForUnit(prod, currentUnit);
-              const isOutOfStock = maxStock <= 0;
-              const isLowStock =
-                !isOutOfStock &&
-                (currentUnit === 'ডজন'
-                  ? maxStock <= Math.max(1, Math.floor(prod.minStockAlert / 12))
-                  : maxStock <= prod.minStockAlert);
+          {/* Empty Search State */}
+          {filteredProducts.length === 0 && (
+            <div className="bg-white rounded-2xl border border-neutral-200 p-8 text-center">
+              <Package className="w-8 h-8 text-neutral-300 mx-auto mb-2" />
+              <p className="text-sm font-bold text-neutral-700">কোনো পণ্য পাওয়া যায়নি</p>
+              <p className="text-xs text-neutral-500 mt-0.5">অন্য নাম বা ক্যাটাগরি দিয়ে খুঁজে দেখুন</p>
+            </div>
+          )}
 
-              return (
-                <div
-                  key={prod.id}
-                  className={`bg-white rounded-2xl p-3 border transition-all flex flex-col justify-between ${
-                    inCartQty > 0
-                      ? 'border-emerald-500 ring-1 ring-emerald-500 shadow-xs'
-                      : 'border-neutral-200 hover:border-neutral-300'
-                  }`}
-                >
-                  <div>
-                    <div className="flex gap-3 items-start">
-                      {/* Product Image Stage (Studio Contrast & Clickable Full Image) */}
-                      <div
+          {/* Product Catalog: Compact List View (68px zoomable thumb) OR 2-Column Big-Image Grid */}
+          {viewMode === 'list' ? (
+            <div className="space-y-2">
+              {filteredProducts.map((prod) => {
+                const inCartQty = cart[prod.id]?.quantity || 0;
+                const currentUnit = getEffectiveUnit(prod.id, prod);
+                const maxStock = getMaxStockForUnit(prod, currentUnit);
+                const currentPrice = cart[prod.id]?.unitPrice ?? getDefaultPriceForUnit(prod, currentUnit);
+                const isOutOfStock = maxStock <= 0;
+                const isLowStock =
+                  !isOutOfStock &&
+                  (currentUnit === 'ডজন'
+                    ? maxStock <= Math.max(1, Math.floor(prod.minStockAlert / 12))
+                    : maxStock <= prod.minStockAlert);
+                const isTenFree = hasTenFreeOfferRule(prod.tradeOfferDesc);
+                const freeEarned = isTenFree ? Math.floor(inCartQty / 10) : 0;
+                const neededForNext = isTenFree && inCartQty > 0 ? (inCartQty % 10 === 0 ? 0 : 10 - (inCartQty % 10)) : 0;
+                const progressPct = isTenFree && inCartQty > 0 ? (inCartQty % 10 === 0 ? 100 : (inCartQty % 10) * 10) : 0;
+
+                return (
+                  <div
+                    key={prod.id}
+                    className={`rounded-2xl p-2.5 border transition-all ${
+                      inCartQty > 0
+                        ? 'bg-emerald-50/60 border-emerald-500 shadow-2xs'
+                        : 'bg-white border-neutral-200 hover:border-neutral-300'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5">
+                      {/* Medium 68x68px Clickable Thumbnail with Zoom Hint */}
+                      <button
+                        type="button"
                         onClick={() => (prod.imageUrl || prod._offlineBlobUrl) && setLightboxProduct(prod)}
-                        title="ফুল ছবি বড় করে দেখতে ক্লিক করুন"
-                        className="w-18 h-18 sm:w-20 sm:h-20 rounded-2xl bg-gradient-to-b from-[#FAFBFD] via-[#F4F5F8] to-[#EAEDF2] border border-[#E2E8F0] shadow-[inset_0_1px_3px_rgba(0,0,0,0.03)] overflow-hidden shrink-0 flex items-center justify-center p-1.5 cursor-pointer hover:border-emerald-500 hover:shadow-xs group/img relative transition-all"
+                        title="বড় করে ছবি দেখুন"
+                        className="w-[68px] h-[68px] rounded-xl bg-gradient-to-b from-[#FAFBFD] to-[#EEF1F5] border border-neutral-200 overflow-hidden shrink-0 flex items-center justify-center p-1 relative cursor-pointer group/img"
                       >
                         {(prod.imageUrl || prod._offlineBlobUrl) ? (
                           <>
                             <OfflineProductImage
                               product={prod}
                               alt={prod.banglaName}
-                              className="w-full h-full object-contain group-hover/img:scale-106 transition-transform duration-300"
+                              className="w-full h-full object-contain group-hover/img:scale-105 transition-transform"
                               loading="lazy"
-                              fallback={<Package className="w-7 h-7 text-neutral-400" />}
+                              fallback={<Package className="w-6 h-6 text-neutral-400" />}
                             />
-                            <div className="absolute inset-0 bg-black/20 opacity-0 group-hover/img:opacity-100 flex items-center justify-center transition-opacity rounded-2xl">
-                              <span className="px-1.5 py-0.5 rounded-md bg-black/70 text-white text-[9px] font-bold flex items-center gap-0.5">
-                                <Maximize2 className="w-2.5 h-2.5" />
-                                <span>বড় ছবি</span>
-                              </span>
-                            </div>
+                            <span className="absolute bottom-1 right-1 w-4 h-4 rounded-md bg-black/55 text-white flex items-center justify-center pointer-events-none">
+                              <Maximize2 className="w-2.5 h-2.5" />
+                            </span>
                           </>
                         ) : (
-                          <Package className="w-7 h-7 text-neutral-400" />
+                          <Package className="w-6 h-6 text-neutral-400" />
                         )}
-                      </div>
+                      </button>
 
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-start justify-between gap-1">
-                          <span className="text-[10px] font-semibold text-neutral-500 bg-neutral-100 px-2 py-0.5 rounded-md">
-                            {prod.category}
-                          </span>
-                          <span
-                            className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
-                              isOutOfStock
-                                ? 'bg-rose-100 text-rose-800'
-                                : isLowStock
-                                ? 'bg-amber-100 text-amber-800'
-                                : 'bg-emerald-100 text-emerald-800'
-                            }`}
+                      {/* Info + Controls */}
+                      <div className="min-w-0 flex-1 flex flex-col gap-1.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <h4 className="font-bold text-[13.5px] sm:text-sm text-neutral-900 leading-snug truncate">
+                              {prod.banglaName}
+                            </h4>
+                            <div className="flex items-center gap-1.5 flex-wrap text-[11px] leading-tight mt-0.5">
+                              <span className="font-extrabold text-neutral-900">
+                                ৳{currentPrice}
+                                <span className="font-medium text-neutral-500">/{currentUnit}</span>
+                              </span>
+                              <span className="text-neutral-300">•</span>
+                              <span
+                                className={`font-semibold ${
+                                  isOutOfStock
+                                    ? 'text-rose-700'
+                                    : isLowStock
+                                    ? 'text-amber-700'
+                                    : 'text-emerald-700'
+                                }`}
+                              >
+                                {isOutOfStock ? 'স্টক শেষ' : `স্টক: ${maxStock}`}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Unit Selector (compact) */}
+                          <select
+                            value={currentUnit}
+                            onChange={(e) => handleUnitChange(prod.id, e.target.value)}
+                            className="text-[11px] font-bold bg-white hover:bg-neutral-50 text-neutral-800 py-1 px-1.5 rounded-lg border border-neutral-300 focus:outline-hidden focus:ring-1 focus:ring-emerald-600 cursor-pointer shrink-0 max-w-[92px]"
+                            title="একক নির্বাচন করুন"
                           >
-                            {isOutOfStock
-                              ? 'স্টক শেষ'
-                              : `স্টক: ${maxStock} ${currentUnit}`}
-                          </span>
+                            {getAvailableUnitsForProduct(prod, currentUnit).map((u) => (
+                              <option key={u} value={u}>
+                                {u} (৳{getDefaultPriceForUnit(prod, u)})
+                              </option>
+                            ))}
+                          </select>
                         </div>
 
-                        <h4 className="font-bold text-sm text-neutral-900 mt-1 leading-snug">
-                          {prod.banglaName}
-                        </h4>
-                        <p className="text-[11px] text-neutral-500 truncate">{prod.name} ({prod.sku})</p>
+                        {/* Offer Line or Add/Stepper Row */}
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            {prod.tradeOfferDesc ? (
+                              <span className="inline-flex items-center gap-1 text-[10.5px] font-bold text-amber-800 bg-amber-50 border border-amber-200/80 px-1.5 py-0.5 rounded-md max-w-full truncate">
+                                <Tag className="w-2.5 h-2.5 shrink-0" />
+                                <span className="truncate">{prod.tradeOfferDesc}</span>
+                              </span>
+                            ) : prod.unit !== 'পিস' && currentUnit === prod.unit && prod.piecesPerUnit && prod.piecesPerUnit > 1 ? (
+                              <span className="text-[10.5px] text-neutral-500 font-medium">
+                                ১ পিস = ৳{(prod.unitPrice / prod.piecesPerUnit).toFixed(2)}
+                              </span>
+                            ) : (
+                              <span className="text-[10.5px] text-neutral-400 truncate block">
+                                {prod.name}
+                              </span>
+                            )}
+                          </div>
+
+                          {inCartQty > 0 ? (
+                            <div className="flex items-center gap-1 bg-white p-0.5 rounded-xl border border-emerald-400 shrink-0 shadow-2xs">
+                              <button
+                                type="button"
+                                onClick={() => handleQuantityChange(prod.id, -1)}
+                                className="w-7 h-7 rounded-lg flex items-center justify-center text-neutral-700 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                                aria-label="১ কমান"
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                              </button>
+                              <input
+                                type="number"
+                                value={inCartQty}
+                                onChange={(e) => handleSetExactQuantity(prod.id, e.target.value)}
+                                className="w-9 text-center text-xs font-extrabold bg-transparent text-neutral-900 focus:outline-hidden"
+                                min="0"
+                                max={maxStock}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleQuantityChange(prod.id, 1)}
+                                disabled={inCartQty >= maxStock}
+                                className="w-7 h-7 rounded-lg flex items-center justify-center text-emerald-800 hover:bg-emerald-50 disabled:opacity-35 cursor-pointer"
+                                aria-label="১ বাড়ান"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              id={`add-to-cart-${prod.id}`}
+                              onClick={() => handleQuantityChange(prod.id, 1)}
+                              disabled={maxStock <= 0}
+                              className="flex items-center gap-1 px-3 py-1.5 bg-emerald-800 hover:bg-emerald-700 active:bg-emerald-900 text-white rounded-xl text-xs font-bold shadow-2xs transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>যোগ</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
 
-                    {prod.tradeOfferDesc && (
-                      <div className="mt-2 flex items-center gap-1 text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200/60">
-                        <Tag className="w-3 h-3 text-emerald-600 shrink-0" />
-                        <span>অফার: {prod.tradeOfferDesc}</span>
+                    {/* Expanded Inline Row when in cart: Editable Price + Quick +5/+10 + Free-Offer Progress */}
+                    {inCartQty > 0 && (
+                      <div className="mt-2 pt-2 border-t border-emerald-200/80 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1 text-[11px] font-bold text-emerald-900">
+                            <span className="text-neutral-500 font-medium">দর:</span>
+                            <span>৳</span>
+                            <input
+                              type="number"
+                              step="any"
+                              value={cart[prod.id]?.unitPrice ?? currentPrice}
+                              onChange={(e) => handleUpdatePrice(prod.id, e.target.value)}
+                              className="w-16 px-1.5 py-0.5 text-xs font-black text-emerald-900 bg-white border border-emerald-300 rounded-lg focus:ring-1 focus:ring-emerald-600 focus:outline-hidden"
+                            />
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleQuantityChange(prod.id, 5)}
+                              disabled={inCartQty >= maxStock}
+                              className="px-2 py-0.5 rounded-lg bg-white hover:bg-emerald-100 text-emerald-900 border border-emerald-300 text-[11px] font-extrabold disabled:opacity-35 cursor-pointer transition-colors"
+                            >
+                              +5
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleQuantityChange(prod.id, 10)}
+                              disabled={inCartQty >= maxStock}
+                              className="px-2 py-0.5 rounded-lg bg-white hover:bg-emerald-100 text-emerald-900 border border-emerald-300 text-[11px] font-extrabold disabled:opacity-35 cursor-pointer transition-colors"
+                            >
+                              +10
+                            </button>
+                          </div>
+                        </div>
+
+                        {isTenFree && (
+                          <div className="flex items-center gap-2 text-[10.5px]">
+                            <div className="flex-1 h-1.5 rounded-full bg-amber-100 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full transition-all duration-300 ${
+                                  neededForNext === 0 ? 'bg-emerald-600' : 'bg-amber-500'
+                                }`}
+                                style={{ width: `${progressPct}%` }}
+                              />
+                            </div>
+                            <span className={`font-bold shrink-0 ${neededForNext === 0 ? 'text-emerald-700' : 'text-amber-800'}`}>
+                              {neededForNext === 0
+                                ? `✓ +${freeEarned} ${currentUnit} ফ্রি!`
+                                : `${freeEarned > 0 ? `+${freeEarned} ফ্রি • ` : ''}আর ${neededForNext}টি নিলে +১ ফ্রি`}
+                            </span>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
+              {filteredProducts.map((prod) => {
+                const inCartQty = cart[prod.id]?.quantity || 0;
+                const currentUnit = getEffectiveUnit(prod.id, prod);
+                const maxStock = getMaxStockForUnit(prod, currentUnit);
+                const currentPrice = cart[prod.id]?.unitPrice ?? getDefaultPriceForUnit(prod, currentUnit);
+                const isOutOfStock = maxStock <= 0;
+                const isLowStock =
+                  !isOutOfStock &&
+                  (currentUnit === 'ডজন'
+                    ? maxStock <= Math.max(1, Math.floor(prod.minStockAlert / 12))
+                    : maxStock <= prod.minStockAlert);
+                const isTenFree = hasTenFreeOfferRule(prod.tradeOfferDesc);
+                const freeEarned = isTenFree ? Math.floor(inCartQty / 10) : 0;
+                const neededForNext = isTenFree && inCartQty > 0 ? (inCartQty % 10 === 0 ? 0 : 10 - (inCartQty % 10)) : 0;
 
-                  <div className="mt-3 pt-2 border-t border-neutral-100 flex flex-wrap items-center justify-between gap-2">
-                    {/* Price Column */}
-                    <div className="flex flex-col min-w-[70px]">
-                      <span className="text-[10px] text-neutral-500 font-medium">দর / {currentUnit}:</span>
-                      {inCartQty > 0 ? (
-                        <div className="flex items-center gap-1 mt-0.5">
-                          <span className="text-xs font-bold text-emerald-800">৳</span>
-                          <input
-                            type="number"
-                            step="any"
-                            value={cart[prod.id]?.unitPrice ?? currentPrice}
-                            onChange={(e) => handleUpdatePrice(prod.id, e.target.value)}
-                            className="w-16 p-1 text-xs font-black text-emerald-800 bg-neutral-50 border border-neutral-300 rounded-lg focus:ring-1 focus:ring-emerald-500 focus:outline-hidden"
-                          />
-                        </div>
-                      ) : (
-                        <div className="flex flex-col">
-                          <span className="text-sm font-extrabold text-neutral-900">৳{currentPrice}</span>
-                          {prod.unit !== 'পিস' && currentUnit === prod.unit && prod.piecesPerUnit && prod.piecesPerUnit > 1 && (
-                            <span className="text-[9.5px] font-semibold text-emerald-700 leading-tight">
-                              (১ পিস = ৳{(prod.unitPrice / prod.piecesPerUnit).toFixed(2)})
+                return (
+                  <div
+                    key={prod.id}
+                    className={`rounded-2xl p-2 border transition-all flex flex-col justify-between ${
+                      inCartQty > 0
+                        ? 'bg-emerald-50/50 border-emerald-500 ring-1 ring-emerald-500/40'
+                        : 'bg-white border-neutral-200 hover:border-neutral-300'
+                    }`}
+                  >
+                    <div>
+                      {/* Big Clickable Product Image */}
+                      <button
+                        type="button"
+                        onClick={() => (prod.imageUrl || prod._offlineBlobUrl) && setLightboxProduct(prod)}
+                        title="বড় করে ছবি দেখুন"
+                        className="w-full h-28 sm:h-32 rounded-xl bg-gradient-to-b from-[#FAFBFD] to-[#EEF1F5] border border-neutral-200/80 overflow-hidden flex items-center justify-center p-1.5 relative cursor-pointer group/img"
+                      >
+                        {(prod.imageUrl || prod._offlineBlobUrl) ? (
+                          <>
+                            <OfflineProductImage
+                              product={prod}
+                              alt={prod.banglaName}
+                              className="w-full h-full object-contain group-hover/img:scale-105 transition-transform"
+                              loading="lazy"
+                              fallback={<Package className="w-8 h-8 text-neutral-400" />}
+                            />
+                            <span className="absolute bottom-1.5 right-1.5 w-5 h-5 rounded-md bg-black/55 text-white flex items-center justify-center pointer-events-none">
+                              <Maximize2 className="w-3 h-3" />
                             </span>
-                          )}
-                          {currentUnit === 'পিস' && prod.unit !== 'পিস' && (
-                            <span className="text-[9.5px] font-semibold text-neutral-500 leading-tight">
-                              (১ {prod.unit} = {prod.piecesPerUnit || 1} পিস)
-                            </span>
-                          )}
+                          </>
+                        ) : (
+                          <Package className="w-8 h-8 text-neutral-400" />
+                        )}
+
+                        <span
+                          className={`absolute top-1.5 right-1.5 text-[9.5px] font-bold px-1.5 py-0.5 rounded-md shadow-2xs ${
+                            isOutOfStock
+                              ? 'bg-rose-600 text-white'
+                              : isLowStock
+                              ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                              : 'bg-white/90 text-emerald-800 border border-emerald-200'
+                          }`}
+                        >
+                          {isOutOfStock ? 'শেষ' : `${maxStock}`}
+                        </span>
+                      </button>
+
+                      <div className="mt-1.5 px-0.5">
+                        <h4 className="font-bold text-xs sm:text-[13px] text-neutral-900 leading-snug line-clamp-2 min-h-[2.2em]">
+                          {prod.banglaName}
+                        </h4>
+                        <div className="flex items-center justify-between gap-1 mt-0.5">
+                          <span className="text-xs font-extrabold text-emerald-900">
+                            ৳{currentPrice}
+                            <span className="text-[10px] font-medium text-neutral-500">/{currentUnit}</span>
+                          </span>
                         </div>
-                      )}
+                        {prod.tradeOfferDesc && (
+                          <p className="text-[9.5px] font-bold text-amber-800 bg-amber-50 border border-amber-200/70 px-1.5 py-0.5 rounded mt-1 truncate">
+                            {prod.tradeOfferDesc}
+                          </p>
+                        )}
+                      </div>
                     </div>
 
-                    {/* Unit Dropdown Selector (বক্স / পাতা / প্যাকেট / ডজন / পিস) & Quantity Controls */}
-                    <div className="flex items-center gap-1.5 ml-auto">
-                      {/* Unit Dropdown Box */}
+                    <div className="mt-2 pt-1.5 border-t border-neutral-100 space-y-1.5">
                       <select
                         value={currentUnit}
                         onChange={(e) => handleUnitChange(prod.id, e.target.value)}
-                        className="text-xs font-bold bg-neutral-100 hover:bg-neutral-200/70 text-neutral-800 py-1.5 px-2 rounded-xl border border-neutral-300 focus:outline-hidden focus:ring-1 focus:ring-emerald-500 cursor-pointer shadow-2xs transition-colors"
-                        title="একক নির্বাচন করুন (বক্স / পাতা / প্যাকেট / ডজন / পিস)"
+                        className="w-full text-[11px] font-bold bg-neutral-100 text-neutral-800 py-1 px-1.5 rounded-lg border border-neutral-200 focus:outline-hidden focus:ring-1 focus:ring-emerald-600 cursor-pointer"
                       >
-                        {getAvailableUnitsForProduct(prod, currentUnit).map((u) => {
-                          const uPrice = getDefaultPriceForUnit(prod, u);
-                          return (
-                            <option key={u} value={u}>
-                              {u} (৳{uPrice})
-                            </option>
-                          );
-                        })}
+                        {getAvailableUnitsForProduct(prod, currentUnit).map((u) => (
+                          <option key={u} value={u}>
+                            {u} (৳{getDefaultPriceForUnit(prod, u)})
+                          </option>
+                        ))}
                       </select>
 
-                      {/* Quantity Selector */}
                       {inCartQty > 0 ? (
-                        <div className="flex items-center gap-1 bg-neutral-100 p-1 rounded-xl border border-neutral-300">
-                          <button
-                            type="button"
-                            onClick={() => handleQuantityChange(prod.id, -1)}
-                            className="w-7 h-7 bg-white rounded-lg flex items-center justify-center text-neutral-700 hover:bg-rose-50 hover:text-rose-600 shadow-2xs font-bold cursor-pointer transition-colors"
-                          >
-                            <Minus className="w-3.5 h-3.5" />
-                          </button>
-                          <input
-                            type="number"
-                            value={inCartQty}
-                            onChange={(e) => handleSetExactQuantity(prod.id, e.target.value)}
-                            className="w-10 text-center text-xs font-bold bg-transparent text-neutral-900 focus:outline-hidden"
-                            min="0"
-                            max={maxStock}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => handleQuantityChange(prod.id, 1)}
-                            disabled={inCartQty >= maxStock}
-                            className="w-7 h-7 bg-white rounded-lg flex items-center justify-center text-neutral-700 hover:bg-emerald-50 hover:text-emerald-700 shadow-2xs font-bold disabled:opacity-40 cursor-pointer transition-colors"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                          </button>
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between bg-white p-0.5 rounded-lg border border-emerald-400">
+                            <button
+                              type="button"
+                              onClick={() => handleQuantityChange(prod.id, -1)}
+                              className="w-7 h-7 rounded-md flex items-center justify-center text-neutral-700 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                            >
+                              <Minus className="w-3.5 h-3.5" />
+                            </button>
+                            <input
+                              type="number"
+                              value={inCartQty}
+                              onChange={(e) => handleSetExactQuantity(prod.id, e.target.value)}
+                              className="w-8 text-center text-xs font-extrabold bg-transparent text-neutral-900 focus:outline-hidden"
+                              min="0"
+                              max={maxStock}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleQuantityChange(prod.id, 1)}
+                              disabled={inCartQty >= maxStock}
+                              className="w-7 h-7 rounded-md flex items-center justify-center text-emerald-800 hover:bg-emerald-50 disabled:opacity-35 cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleQuantityChange(prod.id, 5)}
+                              disabled={inCartQty >= maxStock}
+                              className="flex-1 py-0.5 rounded bg-white border border-emerald-300 text-[10px] font-extrabold text-emerald-900 disabled:opacity-35 cursor-pointer"
+                            >
+                              +5
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleQuantityChange(prod.id, 10)}
+                              disabled={inCartQty >= maxStock}
+                              className="flex-1 py-0.5 rounded bg-white border border-emerald-300 text-[10px] font-extrabold text-emerald-900 disabled:opacity-35 cursor-pointer"
+                            >
+                              +10
+                            </button>
+                          </div>
+                          {isTenFree && (
+                            <p className={`text-[9.5px] font-bold text-center ${neededForNext === 0 ? 'text-emerald-700' : 'text-amber-800'}`}>
+                              {neededForNext === 0 ? `+${freeEarned} ফ্রি!` : `আর ${neededForNext}টি নিলে ফ্রি`}
+                            </p>
+                          )}
                         </div>
                       ) : (
                         <button
@@ -1520,22 +1847,22 @@ export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
                           id={`add-to-cart-${prod.id}`}
                           onClick={() => handleQuantityChange(prod.id, 1)}
                           disabled={maxStock <= 0}
-                          className="flex items-center gap-1 px-3 py-1.5 bg-emerald-700 hover:bg-emerald-600 active:bg-emerald-800 text-white rounded-xl text-xs font-bold shadow-xs transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                          className="w-full flex items-center justify-center gap-1 py-1.5 bg-emerald-800 hover:bg-emerald-700 active:bg-emerald-900 text-white rounded-lg text-xs font-bold shadow-2xs transition-colors disabled:opacity-40 cursor-pointer"
                         >
-                          <ShoppingBag className="w-3.5 h-3.5" />
-                          <span>+ যোগ</span>
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>যোগ</span>
                         </button>
                       )}
                     </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
-        {/* Right: Cart & Order Billing Panel */}
-        <div className="lg:col-span-5 xl:col-span-4 space-y-3">
+        {/* Right: Cart & Order Billing Panel (Desktop only — mobile uses single bottom bar + drawer) */}
+        <div className="hidden lg:block lg:col-span-5 xl:col-span-4 space-y-3">
           <div className="bg-white rounded-2xl shadow-md border border-neutral-200/90 p-4 sticky top-[115px]">
             <div className="flex items-center justify-between pb-3 border-b border-neutral-200">
               <div className="flex items-center gap-2">
@@ -1784,28 +2111,50 @@ export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
         </div>
       </div>
 
-      {/* Floating Sticky "কার্ড" Button */}
-      <div className="fixed bottom-20 md:bottom-6 right-4 z-40">
-        <button
-          id="floating-cart-view-btn"
-          type="button"
-          onClick={() => setIsCartDrawerOpen(true)}
-          className="flex items-center gap-2 px-4 py-3 bg-emerald-800 hover:bg-emerald-700 active:bg-emerald-900 text-white rounded-2xl shadow-2xl font-bold text-xs sm:text-sm border-2 border-emerald-400 hover:scale-105 active:scale-95 transition-all cursor-pointer"
+      {/* Undo Removed Item Toast */}
+      {undoRemovedItem && (
+        <div
+          className={`fixed left-2.5 right-2.5 lg:left-auto lg:right-6 lg:w-96 z-40 bg-neutral-900 text-white rounded-2xl px-3.5 py-2.5 shadow-xl flex items-center justify-between gap-3 animate-in fade-in ${
+            cartItems.length > 0 ? 'bottom-[136px] md:bottom-[76px] lg:bottom-6' : 'bottom-[68px] md:bottom-4 lg:bottom-6'
+          }`}
         >
-          <div className="relative">
-            <ShoppingBag className="w-5 h-5 text-emerald-200" />
-            {totalCartItemCount > 0 && (
-              <span className="absolute -top-2 -right-2 bg-rose-600 text-white text-[10px] font-black w-4 h-4 rounded-full flex items-center justify-center animate-bounce">
-                {totalCartItemCount}
-              </span>
-            )}
-          </div>
-          <span>অর্ডার কাটুন ({totalCartItemCount} টি)</span>
-          <span className="bg-emerald-950/90 text-emerald-200 px-2 py-0.5 rounded-lg text-xs font-mono font-bold">
-            ৳{netTotal.toLocaleString()}
+          <span className="text-xs font-semibold truncate">
+            <strong>{undoRemovedItem.name}</strong> বাদ দেওয়া হয়েছে
           </span>
-        </button>
-      </div>
+          <button
+            type="button"
+            onClick={handleUndoRemove}
+            className="px-3 py-1 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-neutral-950 font-extrabold text-xs shrink-0 cursor-pointer transition-colors"
+          >
+            ফিরিয়ে আনুন
+          </button>
+        </div>
+      )}
+
+      {/* Single Smart Sticky Bottom Summary Bar (Mobile/Tablet only, hidden when cart is empty) */}
+      {cartItems.length > 0 && (
+        <div className="lg:hidden fixed bottom-[68px] md:bottom-4 left-2.5 right-2.5 z-30 animate-in fade-in">
+          <div className="bg-emerald-900 text-white rounded-2xl px-3.5 py-2.5 shadow-2xl border border-emerald-700/80 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold text-emerald-200 leading-tight">
+                {cartItems.length} পদ • মোট {totalCartItemCount}
+              </p>
+              <p className="text-lg font-black leading-tight tracking-tight">
+                ৳{netTotal.toLocaleString()}
+              </p>
+            </div>
+            <button
+              id="floating-cart-view-btn"
+              type="button"
+              onClick={() => setIsCartDrawerOpen(true)}
+              className="px-4 py-2.5 bg-white hover:bg-emerald-50 active:scale-98 text-emerald-950 rounded-xl font-extrabold text-xs sm:text-sm shadow-sm flex items-center gap-1.5 shrink-0 cursor-pointer transition-all"
+            >
+              <span>মেমো দেখুন</span>
+              <span aria-hidden="true">→</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Cart Review & Checkout Slide-Over Modal / Drawer */}
       {isCartDrawerOpen && (
@@ -1816,9 +2165,9 @@ export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
               <div className="flex items-center gap-2">
                 <ShoppingBag className="w-5 h-5 text-emerald-200" />
                 <div>
-                  <h3 className="font-bold text-base leading-tight">অর্ডার কার্ড</h3>
+                  <h3 className="font-bold text-base leading-tight">অর্ডার মেমো</h3>
                   <p className="text-[11px] text-emerald-200">
-                    {selectedShop ? selectedShop.name : 'দোকান সিলেক্ট করুন'} ({totalCartItemCount} টি পণ্য)
+                    {selectedShop ? selectedShop.name : 'দোকান সিলেক্ট করুন'} ({cartItems.length} পদ • মোট {totalCartItemCount})
                   </p>
                 </div>
               </div>
