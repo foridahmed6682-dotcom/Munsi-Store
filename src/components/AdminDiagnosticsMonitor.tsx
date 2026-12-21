@@ -68,6 +68,7 @@ interface ServerDiagnosticsData {
     mirrorSizeKB: number;
   };
   snapshotsCount: number;
+  isStaticSeedFallback?: boolean;
   logs: ClientDiagnosticEvent[];
 }
 
@@ -128,12 +129,14 @@ export const AdminDiagnosticsMonitor: React.FC<AdminDiagnosticsMonitorProps> = (
         try {
           const staticRes = await fetch('/database_seed_mirror.json', { signal: controller.signal }).catch(() => null);
           if (staticRes && staticRes.ok) {
-            const mirrorJson = await staticRes.json();
+            const rawText = await staticRes.text();
+            const mirrorJson = JSON.parse(rawText);
             setServerData({
               status: 'ok',
               timestamp: new Date().toISOString(),
               firestoreReadQuotaExhausted: isFirestoreQuotaExhausted(),
               firestoreWriteQuotaExhausted: isFirestoreWriteQuotaExhausted(),
+              isStaticSeedFallback: true,
               mirrorStats: {
                 products: (mirrorJson.products || []).length,
                 shops: (mirrorJson.shops || []).length,
@@ -143,8 +146,8 @@ export const AdminDiagnosticsMonitor: React.FC<AdminDiagnosticsMonitorProps> = (
                 authorizedEmails: (mirrorJson.authorizedEmails || []).length,
                 dueCollections: (mirrorJson.dueCollections || []).length,
                 dailyExpenses: (mirrorJson.dailyExpenses || []).length,
-                updatedAt: new Date().toISOString(),
-                mirrorSizeKB: 870,
+                updatedAt: typeof mirrorJson.updatedAt === 'string' ? mirrorJson.updatedAt : null,
+                mirrorSizeKB: Math.round(rawText.length / 1024),
               },
               snapshotsCount: 1,
               logs: [],
@@ -460,7 +463,8 @@ export const AdminDiagnosticsMonitor: React.FC<AdminDiagnosticsMonitorProps> = (
                 সার্ভার ভল্টে অতিরিক্ত ডাটা পাওয়া গেছে!
               </h4>
               <p className="text-xs text-amber-800 mt-0.5">
-                সার্ভার মিররে <strong>{mirrorStats?.products}টি পণ্য</strong> ও <strong>{mirrorStats?.shops}টি দোকান</strong> রয়েছে, কিন্তু স্ক্রিনে {productsCount}টি পণ্য ও {shopsCount}টি দোকান দেখাচ্ছে। এখনই পাশের বাটনে ক্লিক করে সব ডাটা একত্রিত করুন।
+                {serverData?.isStaticSeedFallback ? 'স্ট্যাটিক সিড ব্যাকআপে' : 'সার্ভার মিররে'}{' '}
+                <strong>{mirrorStats?.products}টি পণ্য</strong> ও <strong>{mirrorStats?.shops}টি দোকান</strong> রয়েছে, কিন্তু স্ক্রিনে {productsCount}টি পণ্য ও {shopsCount}টি দোকান দেখাচ্ছে। এখনই পাশের বাটনে ক্লিক করে সব ডাটা একত্রিত করুন।
               </p>
             </div>
           </div>
@@ -483,15 +487,15 @@ export const AdminDiagnosticsMonitor: React.FC<AdminDiagnosticsMonitorProps> = (
             </div>
             <div>
               <h3 className="text-sm font-black text-neutral-900">
-                কেন শুধু ২ দিন আগের ব্যাকআপ ফাইলের ডাটা শো করছিল? (স্বয়ংক্রিয় তদন্ত রিপোর্ট)
+                ফায়ারবেজ কোটা ও লোকাল স্টোরেজ সুরক্ষা তথ্য
               </h3>
               <p className="text-[11px] text-neutral-500">
-                আপনার সিস্টেম পরীক্ষা করে নিচের ২টি মূল কারিগরি কারণ পাওয়া গেছে এবং সেগুলো স্থায়ীভাবে সমাধান করা হয়েছে
+                ডাটা লোড সমস্যা বা পুরোনো ডাটা দেখানোর ২টি মূল কারণ ও বর্তমান সুরক্ষা ব্যবস্থা
               </p>
             </div>
           </div>
           <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 font-black text-[11px] shrink-0 self-start sm:self-auto">
-            ✓ দুটো সমস্যাই স্থায়ীভাবে সমাধানকৃত
+            ✓ ডাবল লিসেনার বন্ধ ও সুরক্ষা সক্রিয়
           </span>
         </div>
 
@@ -502,13 +506,13 @@ export const AdminDiagnosticsMonitor: React.FC<AdminDiagnosticsMonitorProps> = (
               <span className="px-2 py-0.5 rounded bg-amber-200 text-amber-950 font-black text-[10px]">
                 কারণ ১: ফায়ারবেজ ডেইলি Read Quota (HTTP 429) লক
               </span>
-              <span className="text-[11px] font-bold text-emerald-700">সমাধান: PATCH Bridge সক্রিয়</span>
+              <span className="text-[11px] font-bold text-emerald-700">সমাধান: একক লিসেনার ও মিরর</span>
             </div>
             <p className="text-xs text-neutral-800 leading-relaxed">
-              ফায়ারবেজে আপনার মেমোরি বা স্টোরেজ (1 GB লিমিট) শেষ হয়নি, কিন্তু ফ্রি প্ল্যানে প্রতিদিন <strong>৫০,০০০ ডকুমেন্ট রিড (Read Operations)</strong> লিমিট থাকে। একাধিক ডিভাইস বা ট্যাবে রিয়েল-টাইম লিসেনার (`onSnapshot`) চলার কারণে আজকের রিড কোটা সাময়িকভাবে পূর্ণ হয়ে `HTTP 429` ব্লক হয়েছিল।
+              ফায়ারবেজের স্টোরেজ শেষ হয়নি, কিন্তু ফ্রি প্ল্যানে প্রতিদিন <strong>৫০,০০০ রিড ইউনিট</strong> লিমিট থাকে। আগে প্রতিটি কালেকশনে ২টি করে লিসেনার চলায় কোটা দ্রুত শেষ হয়ে `HTTP 429` ব্লক আসছিল।
             </p>
             <p className="text-xs text-neutral-700 leading-relaxed bg-white/80 p-2.5 rounded-lg border border-amber-200/60">
-              <strong>ফলাফল কী হয়েছিল:</strong> ২ দিন আগে আপলোড করা ব্যাকআপের ১০টি পণ্য ও ১৬টি দোকান ফায়ারবেজের মেইন কালেকশনে আগে থেকেই সেভ ছিল, তাই ব্রাউজার শুধু সেগুলোই দেখাচ্ছিল। কিন্তু আজকে নতুন যোগ করা <strong>২০টি পণ্য (মোট ৩০টি)</strong> এবং নতুন দোকানগুলো ক্লাউড ক্যাটালগ ভল্টে (`cloud_catalog_products` ও `cloud_catalog_shops`) সেভ থাকলেও রিড ব্লকের কারণে সাইটে লোড হতে পারছিল না! এখন <strong>Write-Channel PATCH Bridge</strong> যুক্ত করায় রিড কোটা শেষ হলেও নতুন সব পণ্য ও দোকান ১০০% লোড হচ্ছে।
+              <strong>বর্তমান ব্যবস্থা:</strong> ডাবল লিসেনার বন্ধ করে একক হালকা ক্যাটালগ লিসেনার চালু করা হয়েছে এবং রাইট-কোটা বাঁচাতে আর্টিফিসিয়াল PATCH-রিড বন্ধ রাখা হয়েছে। ফ্রি Read কোটা পূর্ণ থাকলে সার্ভার মিরর ও ব্রাউজার IndexedDB ক্যাশ থেকে নিরাপদে ডাটা পরিবেশন হয় (খালি ডাটা এলেও পুরোনো ক্যাশ মুছে যায় না)।
             </p>
           </div>
 
