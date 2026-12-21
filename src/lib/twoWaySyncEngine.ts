@@ -29,9 +29,14 @@ import {
   getDocs,
   query,
   where,
-  writeBatch
+  writeBatch,
+  limit
 } from 'firebase/firestore';
-import { db as firestoreDb } from './firebase';
+import {
+  db as firestoreDb,
+  isFirestoreQuotaExhausted,
+  tripFirestoreQuotaCircuitBreaker,
+} from './firebase';
 import { getDeletedOrderIds, addDeletedOrderId, unblockDeletedEntityId } from './storage';
 import { isEntityPendingDelete } from './offlineSyncQueue';
 import { Order, Shop, Product, Category, Route, DueCollectionRecord, DailyExpenseRecord } from '../types';
@@ -173,9 +178,8 @@ export async function smartLoadData(renderUI?: (orders: Order[]) => void): Promi
     renderUI(cachedOrders);
   }
 
-  // If user is offline, stop here immediately (zero latency, zero network error)
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    console.log('[Cache-First] Offline mode: loaded instantly from IndexedDB.');
+  // If user is offline or Firestore quota is exhausted, stop here immediately
+  if ((typeof navigator !== 'undefined' && !navigator.onLine) || isFirestoreQuotaExhausted()) {
     return cachedOrders;
   }
 
@@ -190,21 +194,15 @@ export async function smartLoadData(renderUI?: (orders: Order[]) => void): Promi
 
       // ZERO READ COST RULE: If server timestamp hasn't changed, local data is 100% current!
       if (serverGlobalUpdatedAt > 0 && serverGlobalUpdatedAt <= localLastSync) {
-        console.log(
-          `[Zero-Read Validation] Local cache is fully up-to-date (Local: ${localLastSync}, Server: ${serverGlobalUpdatedAt}). Skipped collection download. Read units consumed: 1.`
-        );
         return cachedOrders;
       }
-
-      console.log(
-        `[Sync Triggered] Server has newer updates (Server: ${serverGlobalUpdatedAt} > Local: ${localLastSync}). Launching background delta sync...`
-      );
     }
 
     // Step 3: Trigger background sync engine to pull delta and purge tombstones
     await backgroundSyncEngine(renderUI);
     return await getLocalOrders();
   } catch (err) {
+    tripFirestoreQuotaCircuitBreaker(err);
     console.warn('[smartLoadData Error]', err);
     return cachedOrders;
   }
@@ -386,7 +384,7 @@ export async function smartDeleteOrder(
 // 6. Complete Two-Way Sync Engine (backgroundSyncEngine)
 // ----------------------------------------------------------------------------
 export async function backgroundSyncEngine(renderUI?: (orders: Order[]) => void): Promise<void> {
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+  if ((typeof navigator !== 'undefined' && !navigator.onLine) || isFirestoreQuotaExhausted()) {
     return;
   }
 
@@ -505,8 +503,8 @@ export async function backgroundSyncEngine(renderUI?: (orders: Order[]) => void)
     try {
       const tombstonesRef = collection(firestoreDb, 'tombstones');
       const tombstoneQuery = localLastSync > 0
-        ? query(tombstonesRef, where('deletedAtMs', '>', localLastSync))
-        : query(tombstonesRef);
+        ? query(tombstonesRef, where('deletedAtMs', '>', localLastSync), limit(300))
+        : query(tombstonesRef, limit(300));
 
       const tombstoneSnap = await getDocs(tombstoneQuery);
 
@@ -522,20 +520,21 @@ export async function backgroundSyncEngine(renderUI?: (orders: Order[]) => void)
           }
         }
         await orderTx.done;
-        console.log(`[Tombstone Purge] Permanently purged ${tombstoneSnap.size} deleted records from local IndexedDB.`);
       }
     } catch (tombErr) {
+      tripFirestoreQuotaCircuitBreaker(tombErr);
       console.warn('Tombstone sync notice:', tombErr);
     }
 
     // ------------------------------------------------------------------------
     // (C) DELTA PULL: Fetch orders where updatedAtMs > localLastSync
     // ------------------------------------------------------------------------
+    if (isFirestoreQuotaExhausted()) return;
     try {
       const ordersRef = collection(firestoreDb, 'orders');
       const deltaQuery = localLastSync > 0
-        ? query(ordersRef, where('updatedAtMs', '>', localLastSync))
-        : query(ordersRef);
+        ? query(ordersRef, where('updatedAtMs', '>', localLastSync), limit(300))
+        : query(ordersRef, limit(300));
 
       const deltaSnap = await getDocs(deltaQuery);
 
@@ -567,9 +566,9 @@ export async function backgroundSyncEngine(renderUI?: (orders: Order[]) => void)
         }
 
         await orderTx.done;
-        console.log(`[Delta Pull] Merged ${deltaSnap.size} updated orders into local IndexedDB.`);
       }
     } catch (deltaErr) {
+      tripFirestoreQuotaCircuitBreaker(deltaErr);
       console.warn('Delta pull notice:', deltaErr);
     }
 

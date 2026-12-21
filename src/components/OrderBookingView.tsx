@@ -43,6 +43,8 @@ interface OrderBookingViewProps {
   editingOrder?: Order | null;
   onCancelEditOrder?: () => void;
   onUpdateOrder?: (order: Order) => void;
+  isLoadingProducts?: boolean;
+  onRetryLoadProducts?: () => void;
 }
 
 export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
@@ -57,6 +59,8 @@ export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
   editingOrder = null,
   onCancelEditOrder,
   onUpdateOrder,
+  isLoadingProducts = false,
+  onRetryLoadProducts,
 }) => {
   // Selected shop
   const [selectedShopId, setSelectedShopId] = useState<string>(
@@ -1511,14 +1515,48 @@ export const OrderBookingView: React.FC<OrderBookingViewProps> = ({
             </div>
           </div>
 
-          {/* Empty Search State */}
-          {filteredProducts.length === 0 && (
+          {/* Loading Skeleton / Catalog Unavailable Retry / Empty Search State */}
+          {products.length === 0 && isLoadingProducts ? (
+            <div className="space-y-2" aria-label="পণ্য লোড হচ্ছে">
+              {[0, 1, 2, 3, 4].map((idx) => (
+                <div
+                  key={idx}
+                  className="bg-white rounded-2xl border border-neutral-200 p-2.5 flex items-center gap-2.5 animate-pulse"
+                >
+                  <div className="w-[68px] h-[68px] rounded-xl bg-neutral-200/80 shrink-0" />
+                  <div className="flex-1 space-y-2">
+                    <div className="h-3.5 bg-neutral-200/80 rounded-md w-3/4" />
+                    <div className="h-3 bg-neutral-100 rounded-md w-1/2" />
+                    <div className="h-6 bg-neutral-100 rounded-lg w-20 ml-auto" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : products.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-neutral-200 p-8 text-center">
+              <Package className="w-8 h-8 text-amber-500/70 mx-auto mb-2" />
+              <p className="text-sm font-bold text-neutral-800">পণ্য তালিকা লোড হয়নি</p>
+              <p className="text-xs text-neutral-500 mt-1">
+                নেটওয়ার্ক বা সার্ভার সাময়িক ব্যস্ত থাকতে পারে। নিচের বাটনে চাপ দিয়ে আবার লোড করুন।
+              </p>
+              {onRetryLoadProducts && (
+                <button
+                  type="button"
+                  onClick={onRetryLoadProducts}
+                  className="mt-3.5 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs cursor-pointer transition-colors"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>পুনরায় লোড করুন</span>
+                </button>
+              )}
+            </div>
+          ) : filteredProducts.length === 0 ? (
             <div className="bg-white rounded-2xl border border-neutral-200 p-8 text-center">
               <Package className="w-8 h-8 text-neutral-300 mx-auto mb-2" />
               <p className="text-sm font-bold text-neutral-700">কোনো পণ্য পাওয়া যায়নি</p>
               <p className="text-xs text-neutral-500 mt-0.5">অন্য নাম বা ক্যাটাগরি দিয়ে খুঁজে দেখুন</p>
             </div>
-          )}
+          ) : null}
 
           {/* Product Catalog: Compact List View (68px zoomable thumb) OR 2-Column Big-Image Grid */}
           {viewMode === 'list' ? (

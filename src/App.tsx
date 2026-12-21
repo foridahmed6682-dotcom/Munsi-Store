@@ -121,7 +121,8 @@ import {
   applyShopDueDeltaInCloud,
   applyProductStockDeltaInCloud,
   absorbMirrorTombstones,
-  getCombinedDeletedIds
+  getCombinedDeletedIds,
+  isFirestoreQuotaExhausted
 } from './lib/firebase';
 import { getStoredGoogleToken } from './lib/firebaseAuth';
 import {
@@ -247,8 +248,9 @@ export default function App() {
           a.role === 'admin'
       ));
 
-  // Sync state
+  // Sync & hydration state
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [isHydratingData, setIsHydratingData] = useState<boolean>(true);
   const [spreadsheetUrl, setSpreadsheetUrl] = useState<string | null>(
     localStorage.getItem('munsi_sheet_url')
   );
@@ -693,12 +695,14 @@ export default function App() {
 
       if (isDisposed) return;
 
-      // 2b. Two-Way Sync Engine: Cache-first load + Zero-Read cost metadata check
-      smartLoadData((freshOrders) => {
-        if (!isDisposed) mergeIncomingEngineOrders(freshOrders);
-      }).catch((err) => {
-        console.warn('smartLoadData initial check notice:', err);
-      });
+      // 2b. Two-Way Sync Engine: Cache-first load + Zero-Read cost metadata check (skip when quota-exhausted)
+      if (!isFirestoreQuotaExhausted()) {
+        smartLoadData((freshOrders) => {
+          if (!isDisposed) mergeIncomingEngineOrders(freshOrders);
+        }).catch((err) => {
+          console.warn('smartLoadData initial check notice:', err);
+        });
+      }
 
       // Auto-flush pending offline actions on mount if online
       if (typeof navigator !== 'undefined' && navigator.onLine) {
@@ -710,46 +714,58 @@ export default function App() {
       }
 
       try {
-        // Safe read-only sync on mount: absorb tombstones & reconcile with live mirror
+        // Safe read-only sync on mount: absorb tombstones & reconcile with live mirror (never wipe non-empty local data with empty array)
         const mirror = await fetchServerDatabaseMirror();
         if (!isDisposed && mirror) {
           if (mirror.tombstones && typeof mirror.tombstones === 'object') {
             absorbMirrorTombstones(mirror.tombstones);
           }
           const isLiveMirror = Boolean(mirror._fromLiveMirror);
+          const hasTombstonesFor = (col: string) =>
+            Boolean(isLiveMirror && mirror.tombstones?.[col] && Object.keys(mirror.tombstones[col]).length > 0);
           let updatedAny = false;
-          if (Array.isArray(mirror.products) && (isLiveMirror || mirror.products.length > 0)) {
+          if (Array.isArray(mirror.products) && (mirror.products.length > 0 || hasTombstonesFor('products'))) {
             const merged = mergeById(getProducts(), mirror.products, getCombinedDeletedIds('products'), 'id', isLiveMirror);
-            saveProducts(merged);
-            setProducts(getProducts());
-            updatedAny = true;
+            if (merged.length > 0 || hasTombstonesFor('products')) {
+              saveProducts(merged);
+              setProducts(getProducts());
+              updatedAny = true;
+            }
           }
-          if (Array.isArray(mirror.shops) && (isLiveMirror || mirror.shops.length > 0)) {
+          if (Array.isArray(mirror.shops) && (mirror.shops.length > 0 || hasTombstonesFor('shops'))) {
             const merged = mergeById(getShops(), mirror.shops, getCombinedDeletedIds('shops'), 'id', isLiveMirror);
-            saveShops(merged);
-            setShops(merged);
-            updatedAny = true;
+            if (merged.length > 0 || hasTombstonesFor('shops')) {
+              saveShops(merged);
+              setShops(merged);
+              updatedAny = true;
+            }
           }
-          if (Array.isArray(mirror.orders) && (isLiveMirror || mirror.orders.length > 0)) {
+          if (Array.isArray(mirror.orders) && (mirror.orders.length > 0 || hasTombstonesFor('orders'))) {
             const merged = mergeById(getOrders(), mirror.orders, getCombinedDeletedIds('orders'), 'id', isLiveMirror);
-            merged.sort((a, b) => new Date(b.orderDate).getTime() - new Date(a.orderDate).getTime());
-            saveOrders(merged);
-            setOrders(merged);
-            updatedAny = true;
+            if (merged.length > 0 || hasTombstonesFor('orders')) {
+              merged.sort((a, b) => new Date(b.orderDate).getTime() - new Date(a.orderDate).getTime());
+              saveOrders(merged);
+              setOrders(merged);
+              updatedAny = true;
+            }
           }
-          if (Array.isArray(mirror.categories) && (isLiveMirror || mirror.categories.length > 0)) {
+          if (Array.isArray(mirror.categories) && (mirror.categories.length > 0 || hasTombstonesFor('categories'))) {
             const merged = mergeById(getCategories(), mirror.categories, getCombinedDeletedIds('categories'), 'id', isLiveMirror);
-            saveCategories(merged);
-            setCategories(merged);
-            updatedAny = true;
+            if (merged.length > 0 || hasTombstonesFor('categories')) {
+              saveCategories(merged);
+              setCategories(merged);
+              updatedAny = true;
+            }
           }
-          if (Array.isArray(mirror.routes) && (isLiveMirror || mirror.routes.length > 0)) {
+          if (Array.isArray(mirror.routes) && (mirror.routes.length > 0 || hasTombstonesFor('routes'))) {
             const merged = mergeById(getRoutes(), mirror.routes, getCombinedDeletedIds('routes'), 'id', isLiveMirror);
-            saveRoutes(merged);
-            setRoutes(merged);
-            updatedAny = true;
+            if (merged.length > 0 || hasTombstonesFor('routes')) {
+              saveRoutes(merged);
+              setRoutes(merged);
+              updatedAny = true;
+            }
           }
-          if (Array.isArray(mirror.dueCollections) && (isLiveMirror || mirror.dueCollections.length > 0)) {
+          if (Array.isArray(mirror.dueCollections) && (mirror.dueCollections.length > 0 || hasTombstonesFor('dueCollections'))) {
             const merged = mergeById(
               getDueCollections(),
               mirror.dueCollections,
@@ -757,12 +773,14 @@ export default function App() {
               'id',
               isLiveMirror
             );
-            merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-            saveDueCollections(merged);
-            setDueCollections(merged);
-            updatedAny = true;
+            if (merged.length > 0 || hasTombstonesFor('dueCollections')) {
+              merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+              saveDueCollections(merged);
+              setDueCollections(merged);
+              updatedAny = true;
+            }
           }
-          if (Array.isArray(mirror.dailyExpenses) && (isLiveMirror || mirror.dailyExpenses.length > 0)) {
+          if (Array.isArray(mirror.dailyExpenses) && (mirror.dailyExpenses.length > 0 || hasTombstonesFor('dailyExpenses'))) {
             const merged = mergeById(
               getDailyExpenses(),
               mirror.dailyExpenses,
@@ -770,10 +788,12 @@ export default function App() {
               'id',
               isLiveMirror
             );
-            merged.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-            saveDailyExpenses(merged);
-            setDailyExpenses(merged);
-            updatedAny = true;
+            if (merged.length > 0 || hasTombstonesFor('dailyExpenses')) {
+              merged.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+              saveDailyExpenses(merged);
+              setDailyExpenses(merged);
+              updatedAny = true;
+            }
           }
           if (mirror.businessInfo && typeof mirror.businessInfo === 'object') {
             const mergedBiz = { ...getBusinessInfo(), ...mirror.businessInfo };
@@ -786,6 +806,10 @@ export default function App() {
         }
       } catch (e) {
         console.warn('Server mirror sync skipped:', e);
+      } finally {
+        if (!isDisposed) {
+          setIsHydratingData(false);
+        }
       }
 
       if (isDisposed) return;
@@ -3533,6 +3557,50 @@ export default function App() {
                 editingOrder={editingOrder}
                 onCancelEditOrder={handleCancelEditOrder}
                 onUpdateOrder={handleUpdateOrder}
+                isLoadingProducts={isHydratingData}
+                onRetryLoadProducts={async () => {
+                  setIsHydratingData(true);
+                  try {
+                    const mirror = await fetchServerDatabaseMirror(true);
+                    if (mirror?.tombstones) {
+                      absorbMirrorTombstones(mirror.tombstones);
+                    }
+                    if (mirror && Array.isArray(mirror.products) && mirror.products.length > 0) {
+                      const deletedP = getCombinedDeletedIds('products');
+                      const cleanP = mirror.products.filter((p: Product) => p && p.id && !deletedP.has(p.id));
+                      if (cleanP.length > 0) {
+                        saveProducts(cleanP);
+                        setProducts(getProducts());
+                      }
+                    }
+                    if (mirror && Array.isArray(mirror.shops) && mirror.shops.length > 0) {
+                      const deletedS = getCombinedDeletedIds('shops');
+                      const cleanS = mirror.shops.filter((s: Shop) => s && s.id && !deletedS.has(s.id));
+                      if (cleanS.length > 0) {
+                        saveShops(cleanS);
+                        setShops(cleanS);
+                      }
+                    }
+                    if (mirror && Array.isArray(mirror.categories) && mirror.categories.length > 0) {
+                      const deletedC = getCombinedDeletedIds('categories');
+                      const cleanC = mirror.categories.filter((c: Category) => c && c.id && !deletedC.has(c.id));
+                      if (cleanC.length > 0) {
+                        saveCategories(cleanC);
+                        setCategories(cleanC);
+                      }
+                    }
+                    const latestCount = getProducts().length;
+                    if (latestCount > 0) {
+                      showToast(`${latestCount}টি পণ্য সফলভাবে লোড হয়েছে`, 'success');
+                    } else {
+                      showToast('সার্ভার থেকে পণ্য পাওয়া যায়নি। ইন্টারনেট সংযোগ যাচাই করুন।', 'error');
+                    }
+                  } catch {
+                    showToast('পণ্য লোড করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।', 'error');
+                  } finally {
+                    setIsHydratingData(false);
+                  }
+                }}
               />
             )}
 

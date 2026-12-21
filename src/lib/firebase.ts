@@ -864,10 +864,19 @@ export async function removeItemFromFirebaseCatalog(catalogKey: string, idValue:
 
 // Server Mirror Helpers (Protects data across devices and guarantees 3-way synchronization)
 let serverBackendRetryAfter = 0;
+let mirrorCacheData: any | null = null;
+let mirrorCacheAt = 0;
+let mirrorFetchInFlight: Promise<any | null> | null = null;
+const MIRROR_CACHE_TTL_MS = 4000;
+
+function invalidateMirrorCache(): void {
+  mirrorCacheAt = 0;
+}
 
 export async function syncItemToServerMirror(upsertCollection: string, item: any): Promise<boolean> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
   if (Date.now() < serverBackendRetryAfter) return false;
+  invalidateMirrorCache();
   try {
     const res = await fetch('/api/db/mirror', {
       method: 'POST',
@@ -889,6 +898,7 @@ export async function syncItemToServerMirror(upsertCollection: string, item: any
 export async function deleteItemFromServerMirror(deleteCollection: string, deleteId: string): Promise<boolean> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
   if (Date.now() < serverBackendRetryAfter) return false;
+  invalidateMirrorCache();
   try {
     const res = await fetch('/api/db/mirror', {
       method: 'POST',
@@ -922,6 +932,7 @@ export async function pushBulkDataToServerMirror(payload: {
   authorizedEmails?: AuthorizedUserEmail[];
   businessInfo?: BusinessInfo;
 }): Promise<boolean> {
+  invalidateMirrorCache();
   try {
     const sanitizedPayload = payload.products
       ? {
@@ -946,43 +957,63 @@ export async function pushBulkDataToServerMirror(payload: {
   }
 }
 
-export async function fetchServerDatabaseMirror(): Promise<any | null> {
-  if (Date.now() >= serverBackendRetryAfter) {
+export async function fetchServerDatabaseMirror(forceFresh = false): Promise<any | null> {
+  if (!forceFresh && mirrorCacheData && Date.now() - mirrorCacheAt < MIRROR_CACHE_TTL_MS) {
+    return mirrorCacheData;
+  }
+  if (!forceFresh && mirrorFetchInFlight) {
+    return mirrorFetchInFlight;
+  }
+
+  const runFetch = async (): Promise<any | null> => {
+    if (Date.now() >= serverBackendRetryAfter) {
+      try {
+        const res = await fetch('/api/db/mirror');
+        if (res.ok) {
+          const cType = res.headers.get('content-type') || '';
+          if (cType.includes('application/json')) {
+            serverBackendRetryAfter = 0;
+            const data = await res.json();
+            if (data?.tombstones) {
+              absorbMirrorTombstones(data.tombstones);
+            }
+            const enriched = { ...data, _fromLiveMirror: true };
+            mirrorCacheData = enriched;
+            mirrorCacheAt = Date.now();
+            return enriched;
+          }
+        }
+      } catch {
+        serverBackendRetryAfter = Date.now() + 10000;
+      }
+    }
+
     try {
-      const res = await fetch('/api/db/mirror');
-      if (res.ok) {
-        const cType = res.headers.get('content-type') || '';
-        if (cType.includes('application/json')) {
-          serverBackendRetryAfter = 0;
-          const data = await res.json();
+      const staticRes = await fetch('/database_seed_mirror.json');
+      if (staticRes.ok) {
+        const cType = staticRes.headers.get('content-type') || '';
+        if (!cType.includes('text/html')) {
+          const data = await staticRes.json();
           if (data?.tombstones) {
             absorbMirrorTombstones(data.tombstones);
           }
-          return { ...data, _fromLiveMirror: true };
+          const enriched = { ...data, _fromLiveMirror: false };
+          mirrorCacheData = enriched;
+          mirrorCacheAt = Date.now();
+          return enriched;
         }
       }
     } catch {
-      serverBackendRetryAfter = Date.now() + 10000;
+      // fallback
     }
-  }
 
-  try {
-    const staticRes = await fetch('/database_seed_mirror.json');
-    if (staticRes.ok) {
-      const cType = staticRes.headers.get('content-type') || '';
-      if (!cType.includes('text/html')) {
-        const data = await staticRes.json();
-        if (data?.tombstones) {
-          absorbMirrorTombstones(data.tombstones);
-        }
-        return { ...data, _fromLiveMirror: false };
-      }
-    }
-  } catch {
-    // fallback
-  }
+    return null;
+  };
 
-  return null;
+  mirrorFetchInFlight = runFetch().finally(() => {
+    mirrorFetchInFlight = null;
+  });
+  return mirrorFetchInFlight;
 }
 
 // Standard Google Auth provider (clean login without Drive or Sheets scopes)
@@ -992,6 +1023,7 @@ provider.setCustomParameters({ prompt: 'select_account' });
 // Verification & Connection test as required by firebase-skill
 export async function testConnection() {
   if (isFirestoreQuotaExhausted()) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
@@ -1618,7 +1650,31 @@ function registerTombstonePurgeCallback(col: string, cb: TombstonePurgeCallback)
   };
 }
 
-// Real-time Cloud Sync Listeners (Server Mirror + Direct Firebase Read + Local Merge Protection, zero redundant writes)
+// Lightweight guards to stop redundant mirror writes & prevent empty remote arrays from wiping local caches
+const mirrorPushSignatureMap = new Map<string, string>();
+function shouldPushCatalogToMirror(col: string, items: any[]): boolean {
+  let maxMs = 0;
+  for (let i = 0; i < items.length; i++) {
+    const ms = getEntityTimestampMs(items[i]);
+    if (ms > maxMs) maxMs = ms;
+  }
+  const sig = `${items.length}|${maxMs}`;
+  if (mirrorPushSignatureMap.get(col) === sig) return false;
+  mirrorPushSignatureMap.set(col, sig);
+  return true;
+}
+
+function shouldAcceptRemoteArray(
+  localLen: number,
+  remoteLen: number,
+  hasColTombstones: boolean
+): boolean {
+  if (remoteLen > 0) return true;
+  if (localLen === 0) return true;
+  return hasColTombstones;
+}
+
+// Real-time Cloud Sync Listeners (Single Catalog Listener = 1 Read Unit, Shared Mirror Cache, Empty-Cache Guard)
 export function subscribeToCloudShops(onData: (shops: Shop[]) => void) {
   const syncFromLocalMirror = async (extraShops: Shop[] = [], forceLiveMirror = false) => {
     if (isRestoreCooldownActive()) return;
@@ -1639,6 +1695,9 @@ export function subscribeToCloudShops(onData: (shops: Shop[]) => void) {
       Array.isArray(mirror?.shops) ? mirror.shops : []
     );
     const hasColTombstones = Boolean(mirror?.tombstones?.shops && Object.keys(mirror.tombstones.shops).length > 0);
+    if (!shouldAcceptRemoteArray(currentLocal.length, mirrorShops.length + extraShops.length, hasColTombstones)) {
+      return;
+    }
     const isAuthoritative = Boolean(
       mirror?._fromLiveMirror &&
         extraShops.length === 0 &&
@@ -1646,8 +1705,10 @@ export function subscribeToCloudShops(onData: (shops: Shop[]) => void) {
     );
     const combinedRemote = mergeLocalAndCloud(mirrorShops, extraShops, deletedIds, 'id', isAuthoritative);
     const merged = mergeLocalAndCloud(currentLocal, combinedRemote, deletedIds, 'id', isAuthoritative);
-    saveShops(merged);
-    onData(merged);
+    if (merged.length > 0 || hasColTombstones) {
+      saveShops(merged);
+      onData(merged);
+    }
   };
 
   syncFromLocalMirror([], true);
@@ -1666,17 +1727,28 @@ export function subscribeToCloudShops(onData: (shops: Shop[]) => void) {
     const unsubCatalog = onSnapshot(
       doc(db, 'settings', 'cloud_catalog_shops'),
       (snapshot) => {
-        if (isRestoreCooldownActive() || !snapshot.exists()) return;
+        if (isRestoreCooldownActive()) return;
+        if (!snapshot.exists()) {
+          syncFromLocalMirror([], true);
+          return;
+        }
         try {
           const data = snapshot.data();
           if (data && typeof data.itemsJson === 'string') {
             const rawShops: Shop[] = JSON.parse(data.itemsJson);
+            if (!Array.isArray(rawShops)) return;
+            const currentLocal = getShops();
             const deletedIds = getCombinedDeletedIds('shops');
             const clean = filterOutTombstonedItems('shops', rawShops);
-            const merged = mergeLocalAndCloud(getShops(), clean, deletedIds, 'id', true);
+            if (!shouldAcceptRemoteArray(currentLocal.length, clean.length, deletedIds.size > 0 && rawShops.length === 0)) {
+              return;
+            }
+            const merged = mergeLocalAndCloud(currentLocal, clean, deletedIds, 'id', true);
             saveShops(merged);
             onData(merged);
-            pushBulkDataToServerMirror({ shops: merged, skipFirestoreWrite: true, skipTombstoneDiff: true }).catch(() => {});
+            if (shouldPushCatalogToMirror('shops', merged)) {
+              pushBulkDataToServerMirror({ shops: merged, skipFirestoreWrite: true, skipTombstoneDiff: true }).catch(() => {});
+            }
           }
         } catch {
           syncFromLocalMirror([], true);
@@ -1688,39 +1760,13 @@ export function subscribeToCloudShops(onData: (shops: Shop[]) => void) {
       }
     );
     unsubs.push(unsubCatalog);
-
-    try {
-      const unsubCol = onSnapshot(
-        collection(db, 'shops'),
-        (colSnap) => {
-          if (isRestoreCooldownActive() || colSnap.empty) return;
-          const directShops: Shop[] = [];
-          colSnap.forEach((d) => {
-            const s = d.data() as Shop;
-            if (s && s.id) directShops.push(s);
-          });
-          if (directShops.length > 0) {
-            const deletedIds = getCombinedDeletedIds('shops');
-            const clean = filterOutTombstonedItems('shops', directShops);
-            const merged = mergeLocalAndCloud(getShops(), clean, deletedIds, 'id', true);
-            saveShops(merged);
-            onData(merged);
-            pushBulkDataToServerMirror({ shops: merged, skipFirestoreWrite: true, skipTombstoneDiff: true }).catch(() => {});
-          }
-        },
-        (error) => {
-          handleFirestoreError(error, OperationType.GET, 'shops');
-        }
-      );
-      unsubs.push(unsubCol);
-    } catch {}
   }
 
   const timer = setInterval(() => {
-    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+    if (isFirestoreQuotaExhausted() && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
       syncFromLocalMirror([], false);
     }
-  }, 30000);
+  }, 45000);
 
   return () => {
     clearInterval(timer);
@@ -1750,6 +1796,9 @@ export function subscribeToCloudProducts(onData: (products: Product[]) => void) 
       Array.isArray(mirror?.products) ? mirror.products : []
     );
     const hasColTombstones = Boolean(mirror?.tombstones?.products && Object.keys(mirror.tombstones.products).length > 0);
+    if (!shouldAcceptRemoteArray(currentLocal.length, mirrorProducts.length + extraProducts.length, hasColTombstones)) {
+      return;
+    }
     const isAuthoritative = Boolean(
       mirror?._fromLiveMirror &&
         extraProducts.length === 0 &&
@@ -1757,8 +1806,10 @@ export function subscribeToCloudProducts(onData: (products: Product[]) => void) 
     );
     const combinedRemote = mergeLocalAndCloud(mirrorProducts, extraProducts, deletedIds, 'id', isAuthoritative);
     const merged = mergeLocalAndCloud(currentLocal, combinedRemote, deletedIds, 'id', isAuthoritative);
-    saveProducts(merged);
-    onData(merged);
+    if (merged.length > 0 || hasColTombstones) {
+      saveProducts(merged);
+      onData(merged);
+    }
   };
 
   syncFromLocalMirror([], true);
@@ -1777,17 +1828,28 @@ export function subscribeToCloudProducts(onData: (products: Product[]) => void) 
     const unsubCatalog = onSnapshot(
       doc(db, 'settings', 'cloud_catalog_products'),
       (snapshot) => {
-        if (isRestoreCooldownActive() || !snapshot.exists()) return;
+        if (isRestoreCooldownActive()) return;
+        if (!snapshot.exists()) {
+          syncFromLocalMirror([], true);
+          return;
+        }
         try {
           const data = snapshot.data();
           if (data && typeof data.itemsJson === 'string') {
             const rawProducts: Product[] = JSON.parse(data.itemsJson);
+            if (!Array.isArray(rawProducts)) return;
+            const currentLocal = getProducts();
             const deletedIds = getCombinedDeletedIds('products');
             const clean = filterOutTombstonedItems('products', rawProducts);
-            const merged = mergeLocalAndCloud(getProducts(), clean, deletedIds, 'id', true);
+            if (!shouldAcceptRemoteArray(currentLocal.length, clean.length, deletedIds.size > 0 && rawProducts.length === 0)) {
+              return;
+            }
+            const merged = mergeLocalAndCloud(currentLocal, clean, deletedIds, 'id', true);
             saveProducts(merged);
             onData(merged);
-            pushBulkDataToServerMirror({ products: merged, skipFirestoreWrite: true, skipTombstoneDiff: true }).catch(() => {});
+            if (shouldPushCatalogToMirror('products', merged)) {
+              pushBulkDataToServerMirror({ products: merged, skipFirestoreWrite: true, skipTombstoneDiff: true }).catch(() => {});
+            }
           }
         } catch {
           syncFromLocalMirror([], true);
@@ -1799,39 +1861,13 @@ export function subscribeToCloudProducts(onData: (products: Product[]) => void) 
       }
     );
     unsubs.push(unsubCatalog);
-
-    try {
-      const unsubCol = onSnapshot(
-        collection(db, 'products'),
-        (colSnap) => {
-          if (isRestoreCooldownActive() || colSnap.empty) return;
-          const directProds: Product[] = [];
-          colSnap.forEach((d) => {
-            const p = d.data() as Product;
-            if (p && p.id) directProds.push(p);
-          });
-          if (directProds.length > 0) {
-            const deletedIds = getCombinedDeletedIds('products');
-            const clean = filterOutTombstonedItems('products', directProds);
-            const merged = mergeLocalAndCloud(getProducts(), clean, deletedIds, 'id', true);
-            saveProducts(merged);
-            onData(merged);
-            pushBulkDataToServerMirror({ products: merged, skipFirestoreWrite: true, skipTombstoneDiff: true }).catch(() => {});
-          }
-        },
-        (error) => {
-          handleFirestoreError(error, OperationType.GET, 'products');
-        }
-      );
-      unsubs.push(unsubCol);
-    } catch {}
   }
 
   const timer = setInterval(() => {
-    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+    if (isFirestoreQuotaExhausted() && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
       syncFromLocalMirror([], false);
     }
-  }, 30000);
+  }, 45000);
 
   return () => {
     clearInterval(timer);
@@ -1861,6 +1897,9 @@ export function subscribeToCloudOrders(onData: (orders: Order[]) => void) {
       Array.isArray(mirror?.orders) ? mirror.orders : []
     );
     const hasColTombstones = Boolean(mirror?.tombstones?.orders && Object.keys(mirror.tombstones.orders).length > 0);
+    if (!shouldAcceptRemoteArray(currentLocal.length, mirrorOrders.length + extraOrders.length, hasColTombstones)) {
+      return;
+    }
     const isAuthoritative = Boolean(
       mirror?._fromLiveMirror &&
         extraOrders.length === 0 &&
@@ -1870,8 +1909,10 @@ export function subscribeToCloudOrders(onData: (orders: Order[]) => void) {
     const merged = mergeLocalAndCloud(currentLocal, combinedRemote, deletedIds, 'id', isAuthoritative).sort(
       (a, b) => new Date(b.orderDate).getTime() - new Date(a.orderDate).getTime()
     );
-    saveOrders(merged);
-    onData(merged);
+    if (merged.length > 0 || hasColTombstones) {
+      saveOrders(merged);
+      onData(merged);
+    }
   };
 
   syncFromLocalMirror([], true);
@@ -1891,19 +1932,30 @@ export function subscribeToCloudOrders(onData: (orders: Order[]) => void) {
     const unsubCatalog = onSnapshot(
       doc(db, 'settings', 'cloud_catalog_orders'),
       (snapshot) => {
-        if (isRestoreCooldownActive() || !snapshot.exists()) return;
+        if (isRestoreCooldownActive()) return;
+        if (!snapshot.exists()) {
+          syncFromLocalMirror([], true);
+          return;
+        }
         try {
           const data = snapshot.data();
           if (data && typeof data.itemsJson === 'string') {
             const rawOrders: Order[] = JSON.parse(data.itemsJson);
+            if (!Array.isArray(rawOrders)) return;
+            const currentLocal = getOrders();
             const deletedIds = getCombinedDeletedIds('orders');
             const clean = filterOutTombstonedItems('orders', rawOrders);
-            const merged = mergeLocalAndCloud(getOrders(), clean, deletedIds, 'id', true).sort(
+            if (!shouldAcceptRemoteArray(currentLocal.length, clean.length, deletedIds.size > 0 && rawOrders.length === 0)) {
+              return;
+            }
+            const merged = mergeLocalAndCloud(currentLocal, clean, deletedIds, 'id', true).sort(
               (a, b) => new Date(b.orderDate).getTime() - new Date(a.orderDate).getTime()
             );
             saveOrders(merged);
             onData(merged);
-            pushBulkDataToServerMirror({ orders: merged, skipFirestoreWrite: true, skipTombstoneDiff: true }).catch(() => {});
+            if (shouldPushCatalogToMirror('orders', merged)) {
+              pushBulkDataToServerMirror({ orders: merged, skipFirestoreWrite: true, skipTombstoneDiff: true }).catch(() => {});
+            }
           }
         } catch {
           syncFromLocalMirror([], true);
@@ -1915,41 +1967,13 @@ export function subscribeToCloudOrders(onData: (orders: Order[]) => void) {
       }
     );
     unsubs.push(unsubCatalog);
-
-    try {
-      const unsubCol = onSnapshot(
-        collection(db, 'orders'),
-        (colSnap) => {
-          if (isRestoreCooldownActive() || colSnap.empty) return;
-          const directOrders: Order[] = [];
-          colSnap.forEach((d) => {
-            const ord = d.data() as Order;
-            if (ord && ord.id) directOrders.push(ord);
-          });
-          if (directOrders.length > 0) {
-            const deletedIds = getCombinedDeletedIds('orders');
-            const clean = filterOutTombstonedItems('orders', directOrders);
-            const merged = mergeLocalAndCloud(getOrders(), clean, deletedIds, 'id', true).sort(
-              (a, b) => new Date(b.orderDate).getTime() - new Date(a.orderDate).getTime()
-            );
-            saveOrders(merged);
-            onData(merged);
-            pushBulkDataToServerMirror({ orders: merged, skipFirestoreWrite: true, skipTombstoneDiff: true }).catch(() => {});
-          }
-        },
-        (error) => {
-          handleFirestoreError(error, OperationType.GET, 'orders');
-        }
-      );
-      unsubs.push(unsubCol);
-    } catch {}
   }
 
   const timer = setInterval(() => {
-    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+    if (isFirestoreQuotaExhausted() && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
       syncFromLocalMirror([], false);
     }
-  }, 30000);
+  }, 45000);
 
   return () => {
     clearInterval(timer);
@@ -2132,7 +2156,7 @@ export async function saveDueCollectionToCloud(record: DueCollectionRecord) {
 
 // Category Cloud Methods
 export function subscribeToCloudCategories(onData: (categories: Category[]) => void) {
-  const pollFirebaseDirect = async () => {
+  const pollFirebaseDirect = async (allowDirectRest = false) => {
     if (isRestoreCooldownActive()) return;
     const mirror = await fetchServerDatabaseMirror();
     if (mirror?.tombstones) {
@@ -2142,16 +2166,20 @@ export function subscribeToCloudCategories(onData: (categories: Category[]) => v
       'categories',
       Array.isArray(mirror?.categories) ? mirror.categories : []
     );
-    const directCats = isFirestoreQuotaExhausted()
-      ? []
-      : filterOutTombstonedItems('categories', await readFirestoreCatalogDirect<Category>('categories'));
+    const directCats = allowDirectRest && !isFirestoreQuotaExhausted()
+      ? filterOutTombstonedItems('categories', await readFirestoreCatalogDirect<Category>('categories'))
+      : [];
     const deletedIds = getCombinedDeletedIds('categories');
     const hasColTombstones = Boolean(mirror?.tombstones?.categories && Object.keys(mirror.tombstones.categories).length > 0);
+    const currentLocal = getCategories();
+    if (!shouldAcceptRemoteArray(currentLocal.length, mirrorCats.length + directCats.length, hasColTombstones)) {
+      return;
+    }
     const isAuthoritative = Boolean(
       directCats.length > 0 || (mirror?._fromLiveMirror && (mirrorCats.length > 0 || hasColTombstones))
     );
     const combinedRemote = mergeLocalAndCloud(mirrorCats, directCats, deletedIds, 'id', isAuthoritative);
-    const merged = mergeLocalAndCloud(getCategories(), combinedRemote, deletedIds, 'id', isAuthoritative).filter(
+    const merged = mergeLocalAndCloud(currentLocal, combinedRemote, deletedIds, 'id', isAuthoritative).filter(
       (c) => c && !deletedIds.has(c.id)
     );
     if (merged.length > 0 || hasColTombstones) {
@@ -2160,7 +2188,7 @@ export function subscribeToCloudCategories(onData: (categories: Category[]) => v
     }
   };
 
-  pollFirebaseDirect();
+  pollFirebaseDirect(false);
 
   const unsubs: (() => void)[] = [];
   unsubs.push(
@@ -2181,54 +2209,39 @@ export function subscribeToCloudCategories(onData: (categories: Category[]) => v
   const unsubCatalog = onSnapshot(
     doc(db, 'settings', 'cloud_catalog_categories'),
     (snapshot) => {
-      if (isRestoreCooldownActive() || !snapshot.exists()) return;
+      if (isRestoreCooldownActive()) return;
+      if (!snapshot.exists()) {
+        pollFirebaseDirect(false);
+        return;
+      }
       try {
         const data = snapshot.data();
         if (data && typeof data.itemsJson === 'string') {
           const list: Category[] = JSON.parse(data.itemsJson);
+          if (!Array.isArray(list)) return;
+          const currentLocal = getCategories();
           const deletedIds = getCombinedDeletedIds('categories');
           const clean = filterOutTombstonedItems('categories', list);
-          const merged = mergeLocalAndCloud(getCategories(), clean, deletedIds, 'id', true);
+          if (!shouldAcceptRemoteArray(currentLocal.length, clean.length, deletedIds.size > 0 && list.length === 0)) {
+            return;
+          }
+          const merged = mergeLocalAndCloud(currentLocal, clean, deletedIds, 'id', true);
           saveCategories(merged);
           onData(merged);
-          pushBulkDataToServerMirror({ categories: merged, skipFirestoreWrite: true, skipTombstoneDiff: true }).catch(() => {});
+          if (shouldPushCatalogToMirror('categories', merged)) {
+            pushBulkDataToServerMirror({ categories: merged, skipFirestoreWrite: true, skipTombstoneDiff: true }).catch(() => {});
+          }
         }
       } catch {
-        pollFirebaseDirect();
+        pollFirebaseDirect(false);
       }
     },
     (error) => {
       handleFirestoreError(error, OperationType.GET, 'settings/cloud_catalog_categories');
-      pollFirebaseDirect();
+      pollFirebaseDirect(false);
     }
   );
   unsubs.push(unsubCatalog);
-
-  try {
-    const unsubCol = onSnapshot(
-      collection(db, 'categories'),
-      (colSnap) => {
-        if (isRestoreCooldownActive() || colSnap.empty) return;
-        const directCats: Category[] = [];
-        colSnap.forEach((d) => {
-          const c = d.data() as Category;
-          if (c && c.id) directCats.push(c);
-        });
-        if (directCats.length > 0) {
-          const deletedIds = getCombinedDeletedIds('categories');
-          const clean = filterOutTombstonedItems('categories', directCats);
-          const merged = mergeLocalAndCloud(getCategories(), clean, deletedIds, 'id', true);
-          saveCategories(merged);
-          onData(merged);
-          pushBulkDataToServerMirror({ categories: merged, skipFirestoreWrite: true, skipTombstoneDiff: true }).catch(() => {});
-        }
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.GET, 'categories');
-      }
-    );
-    unsubs.push(unsubCol);
-  } catch {}
 
   return () => {
     unsubs.forEach((fn) => {
@@ -2272,7 +2285,7 @@ export async function deleteCategoryFromCloud(categoryId: string) {
 
 // Route Cloud Methods
 export function subscribeToCloudRoutes(onData: (routes: Route[]) => void) {
-  const pollFirebaseDirect = async () => {
+  const pollFirebaseDirect = async (allowDirectRest = false) => {
     if (isRestoreCooldownActive()) return;
     const mirror = await fetchServerDatabaseMirror();
     if (mirror?.tombstones) {
@@ -2282,17 +2295,21 @@ export function subscribeToCloudRoutes(onData: (routes: Route[]) => void) {
       'routes',
       Array.isArray(mirror?.routes) ? mirror.routes : []
     );
-    const directRoutes = isFirestoreQuotaExhausted()
-      ? []
-      : filterOutTombstonedItems('routes', await readFirestoreCatalogDirect<Route>('routes'));
+    const directRoutes = allowDirectRest && !isFirestoreQuotaExhausted()
+      ? filterOutTombstonedItems('routes', await readFirestoreCatalogDirect<Route>('routes'))
+      : [];
     const deletedIds = getCombinedDeletedIds('routes');
     const hasColTombstones = Boolean(mirror?.tombstones?.routes && Object.keys(mirror.tombstones.routes).length > 0);
+    const currentLocal = getRoutes();
+    if (!shouldAcceptRemoteArray(currentLocal.length, mirrorRoutes.length + directRoutes.length, hasColTombstones)) {
+      return;
+    }
     const isAuthoritative = Boolean(
       directRoutes.length > 0 || (mirror?._fromLiveMirror && (mirrorRoutes.length > 0 || hasColTombstones))
     );
     const combinedRemote = mergeLocalAndCloud(mirrorRoutes, directRoutes, deletedIds, 'id', isAuthoritative);
     const merged = deduplicateRoutes(
-      mergeLocalAndCloud(getRoutes(), combinedRemote, deletedIds, 'id', isAuthoritative).filter(
+      mergeLocalAndCloud(currentLocal, combinedRemote, deletedIds, 'id', isAuthoritative).filter(
         (r) => r && !deletedIds.has(r.id)
       )
     );
@@ -2302,7 +2319,7 @@ export function subscribeToCloudRoutes(onData: (routes: Route[]) => void) {
     }
   };
 
-  pollFirebaseDirect();
+  pollFirebaseDirect(false);
 
   const unsubs: (() => void)[] = [];
   unsubs.push(
@@ -2323,56 +2340,41 @@ export function subscribeToCloudRoutes(onData: (routes: Route[]) => void) {
   const unsubCatalog = onSnapshot(
     doc(db, 'settings', 'cloud_catalog_routes'),
     (snapshot) => {
-      if (isRestoreCooldownActive() || !snapshot.exists()) return;
+      if (isRestoreCooldownActive()) return;
+      if (!snapshot.exists()) {
+        pollFirebaseDirect(false);
+        return;
+      }
       try {
         const data = snapshot.data();
         if (data && typeof data.itemsJson === 'string') {
           const list: Route[] = JSON.parse(data.itemsJson);
+          if (!Array.isArray(list)) return;
+          const currentLocal = getRoutes();
           const deletedIds = getCombinedDeletedIds('routes');
           const clean = filterOutTombstonedItems('routes', list);
-          const merged = deduplicateRoutes(mergeLocalAndCloud(getRoutes(), clean, deletedIds, 'id', true));
-          if (merged.length > 0) {
+          if (!shouldAcceptRemoteArray(currentLocal.length, clean.length, deletedIds.size > 0 && list.length === 0)) {
+            return;
+          }
+          const merged = deduplicateRoutes(mergeLocalAndCloud(currentLocal, clean, deletedIds, 'id', true));
+          if (merged.length > 0 || deletedIds.size > 0) {
             saveRoutes(merged);
             onData(merged);
-            pushBulkDataToServerMirror({ routes: merged, skipFirestoreWrite: true, skipTombstoneDiff: true }).catch(() => {});
+            if (shouldPushCatalogToMirror('routes', merged)) {
+              pushBulkDataToServerMirror({ routes: merged, skipFirestoreWrite: true, skipTombstoneDiff: true }).catch(() => {});
+            }
           }
         }
       } catch {
-        pollFirebaseDirect();
+        pollFirebaseDirect(false);
       }
     },
     (error) => {
       handleFirestoreError(error, OperationType.GET, 'settings/cloud_catalog_routes');
-      pollFirebaseDirect();
+      pollFirebaseDirect(false);
     }
   );
   unsubs.push(unsubCatalog);
-
-  try {
-    const unsubCol = onSnapshot(
-      collection(db, 'routes'),
-      (colSnap) => {
-        if (isRestoreCooldownActive() || colSnap.empty) return;
-        const directRoutes: Route[] = [];
-        colSnap.forEach((d) => {
-          const r = d.data() as Route;
-          if (r && r.id) directRoutes.push(r);
-        });
-        if (directRoutes.length > 0) {
-          const deletedIds = getCombinedDeletedIds('routes');
-          const clean = deduplicateRoutes(filterOutTombstonedItems('routes', directRoutes));
-          const merged = deduplicateRoutes(mergeLocalAndCloud(getRoutes(), clean, deletedIds, 'id', true));
-          saveRoutes(merged);
-          onData(merged);
-          pushBulkDataToServerMirror({ routes: merged, skipFirestoreWrite: true, skipTombstoneDiff: true }).catch(() => {});
-        }
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.GET, 'routes');
-      }
-    );
-    unsubs.push(unsubCol);
-  } catch {}
 
   return () => {
     unsubs.forEach((fn) => {
@@ -2446,15 +2448,15 @@ export function deduplicateAuthorizedEmails(list: AuthorizedUserEmail[]): Author
 // Authorized Email Whitelist Cloud Methods
 export function subscribeToAuthorizedEmails(onData: (emails: AuthorizedUserEmail[]) => void) {
   const path = 'authorizedEmails';
-  const pollFirebaseDirect = async () => {
+  const pollFirebaseDirect = async (allowDirectRest = false) => {
     const mirror = await fetchServerDatabaseMirror();
     const mirrorAuths: AuthorizedUserEmail[] = Array.isArray(mirror?.authorizedEmails) ? mirror.authorizedEmails : [];
-    const directAuths = isFirestoreQuotaExhausted()
-      ? []
-      : await readFirestoreCatalogDirect<AuthorizedUserEmail>('authorizedEmails');
-    const mainAdmin = isFirestoreQuotaExhausted()
-      ? null
-      : await readFirestoreDocDirect('authorizedEmails/foridahmed6682_gmail_com');
+    const directAuths = allowDirectRest && !isFirestoreQuotaExhausted()
+      ? await readFirestoreCatalogDirect<AuthorizedUserEmail>('authorizedEmails')
+      : [];
+    const mainAdmin = allowDirectRest && !isFirestoreQuotaExhausted()
+      ? await readFirestoreDocDirect('authorizedEmails/foridahmed6682_gmail_com')
+      : null;
     const combined = mergeLocalAndCloud(mirrorAuths, directAuths, new Set(), 'email');
     if (mainAdmin && mainAdmin.email) {
       combined.push(mainAdmin as AuthorizedUserEmail);
@@ -2465,35 +2467,38 @@ export function subscribeToAuthorizedEmails(onData: (emails: AuthorizedUserEmail
     }
   };
 
-  pollFirebaseDirect();
+  pollFirebaseDirect(false);
 
   if (isFirestoreQuotaExhausted()) {
     return () => {};
   }
 
   const unsub = onSnapshot(
-    collection(db, path),
+    doc(db, 'settings', 'cloud_catalog_authorizedEmails'),
     (snapshot) => {
-      if (snapshot.empty) {
-        pollFirebaseDirect();
+      if (!snapshot.exists()) {
+        pollFirebaseDirect(true);
         return;
       }
-      const list: AuthorizedUserEmail[] = [];
-      snapshot.forEach((d) => {
-        const item = d.data() as AuthorizedUserEmail;
-        if (item?.email) {
-          list.push({ ...item, id: d.id });
+      try {
+        const data = snapshot.data();
+        if (data && typeof data.itemsJson === 'string') {
+          const list: AuthorizedUserEmail[] = JSON.parse(data.itemsJson);
+          const deduped = deduplicateAuthorizedEmails(Array.isArray(list) ? list : []);
+          if (deduped.length > 0) {
+            onData(deduped);
+            if (shouldPushCatalogToMirror('authorizedEmails', deduped)) {
+              pushBulkDataToServerMirror({ authorizedEmails: deduped, skipFirestoreWrite: true }).catch(() => {});
+            }
+          }
         }
-      });
-      const deduped = deduplicateAuthorizedEmails(list);
-      if (deduped.length > 0) {
-        onData(deduped);
-        pushBulkDataToServerMirror({ authorizedEmails: deduped, skipFirestoreWrite: true }).catch(() => {});
+      } catch {
+        pollFirebaseDirect(false);
       }
     },
     (error) => {
-      handleFirestoreError(error, OperationType.GET, path);
-      pollFirebaseDirect();
+      handleFirestoreError(error, OperationType.GET, `${path}/catalog`);
+      pollFirebaseDirect(false);
     }
   );
 
@@ -2704,15 +2709,18 @@ export function subscribeToCloudDueCollections(onData: (collections: DueCollecti
       'dueCollections',
       Array.isArray(mirror?.dueCollections) ? mirror.dueCollections : []
     );
-    const directCols = isFirestoreQuotaExhausted()
-      ? []
-      : filterOutTombstonedItems('dueCollections', await readFirestoreCatalogDirect<DueCollectionRecord>('dueCollections'));
-    const combinedRemote = mergeLocalAndCloud(mirrorCols, [...directCols, ...extraCols], deletedIds, 'id', false);
+    const hasColTombstones = Boolean(mirror?.tombstones?.dueCollections && Object.keys(mirror.tombstones.dueCollections).length > 0);
+    if (!shouldAcceptRemoteArray(currentLocal.length, mirrorCols.length + extraCols.length, hasColTombstones)) {
+      return;
+    }
+    const combinedRemote = mergeLocalAndCloud(mirrorCols, extraCols, deletedIds, 'id', false);
     const merged = mergeLocalAndCloud(currentLocal, combinedRemote, deletedIds, 'id', false).sort(
       (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
     );
-    saveDueCollections(merged);
-    onData(merged);
+    if (merged.length > 0 || hasColTombstones) {
+      saveDueCollections(merged);
+      onData(merged);
+    }
   };
 
   syncFromLocalMirror([], true);
@@ -2731,19 +2739,30 @@ export function subscribeToCloudDueCollections(onData: (collections: DueCollecti
     const unsubCatalog = onSnapshot(
       doc(db, 'settings', 'cloud_catalog_dueCollections'),
       (snapshot) => {
-        if (isRestoreCooldownActive() || !snapshot.exists()) return;
+        if (isRestoreCooldownActive()) return;
+        if (!snapshot.exists()) {
+          syncFromLocalMirror([], true);
+          return;
+        }
         try {
           const data = snapshot.data();
           if (data && typeof data.itemsJson === 'string') {
             const list: DueCollectionRecord[] = JSON.parse(data.itemsJson);
+            if (!Array.isArray(list)) return;
+            const currentLocal = getDueCollections();
             const deletedIds = getCombinedDeletedIds('dueCollections');
             const clean = filterOutTombstonedItems('dueCollections', list);
-            const merged = mergeLocalAndCloud(getDueCollections(), clean, deletedIds, 'id', true).sort(
+            if (!shouldAcceptRemoteArray(currentLocal.length, clean.length, deletedIds.size > 0 && list.length === 0)) {
+              return;
+            }
+            const merged = mergeLocalAndCloud(currentLocal, clean, deletedIds, 'id', true).sort(
               (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
             );
             saveDueCollections(merged);
             onData(merged);
-            pushBulkDataToServerMirror({ dueCollections: merged, skipFirestoreWrite: true, skipTombstoneDiff: true }).catch(() => {});
+            if (shouldPushCatalogToMirror('dueCollections', merged)) {
+              pushBulkDataToServerMirror({ dueCollections: merged, skipFirestoreWrite: true, skipTombstoneDiff: true }).catch(() => {});
+            }
           }
         } catch {
           syncFromLocalMirror([], true);
@@ -2755,34 +2774,6 @@ export function subscribeToCloudDueCollections(onData: (collections: DueCollecti
       }
     );
     unsubs.push(unsubCatalog);
-
-    try {
-      const unsubCol = onSnapshot(
-        collection(db, 'dueCollections'),
-        (colSnap) => {
-          if (isRestoreCooldownActive() || colSnap.empty) return;
-          const directCols: DueCollectionRecord[] = [];
-          colSnap.forEach((d) => {
-            const rec = d.data() as DueCollectionRecord;
-            if (rec && rec.id) directCols.push(rec);
-          });
-          if (directCols.length > 0) {
-            const deletedIds = getCombinedDeletedIds('dueCollections');
-            const clean = filterOutTombstonedItems('dueCollections', directCols);
-            const merged = mergeLocalAndCloud(getDueCollections(), clean, deletedIds, 'id', true).sort(
-              (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
-            );
-            saveDueCollections(merged);
-            onData(merged);
-            pushBulkDataToServerMirror({ dueCollections: merged, skipFirestoreWrite: true, skipTombstoneDiff: true }).catch(() => {});
-          }
-        },
-        (error) => {
-          handleFirestoreError(error, OperationType.GET, 'dueCollections');
-        }
-      );
-      unsubs.push(unsubCol);
-    } catch {}
   }
 
   return () => {
@@ -2809,15 +2800,18 @@ export function subscribeToCloudDailyExpenses(onData: (expenses: DailyExpenseRec
       'dailyExpenses',
       Array.isArray(mirror?.dailyExpenses) ? mirror.dailyExpenses : []
     );
-    const directExps = isFirestoreQuotaExhausted()
-      ? []
-      : filterOutTombstonedItems('dailyExpenses', await readFirestoreCatalogDirect<DailyExpenseRecord>('dailyExpenses'));
-    const combinedRemote = mergeLocalAndCloud(mirrorExps, [...directExps, ...extraExps], deletedIds, 'id', false);
+    const hasColTombstones = Boolean(mirror?.tombstones?.dailyExpenses && Object.keys(mirror.tombstones.dailyExpenses).length > 0);
+    if (!shouldAcceptRemoteArray(currentLocal.length, mirrorExps.length + extraExps.length, hasColTombstones)) {
+      return;
+    }
+    const combinedRemote = mergeLocalAndCloud(mirrorExps, extraExps, deletedIds, 'id', false);
     const merged = mergeLocalAndCloud(currentLocal, combinedRemote, deletedIds, 'id', false).sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     );
-    saveDailyExpenses(merged);
-    onData(merged);
+    if (merged.length > 0 || hasColTombstones) {
+      saveDailyExpenses(merged);
+      onData(merged);
+    }
   };
 
   syncFromLocalMirror([], true);
@@ -2836,19 +2830,30 @@ export function subscribeToCloudDailyExpenses(onData: (expenses: DailyExpenseRec
     const unsubCatalog = onSnapshot(
       doc(db, 'settings', 'cloud_catalog_dailyExpenses'),
       (snapshot) => {
-        if (isRestoreCooldownActive() || !snapshot.exists()) return;
+        if (isRestoreCooldownActive()) return;
+        if (!snapshot.exists()) {
+          syncFromLocalMirror([], true);
+          return;
+        }
         try {
           const data = snapshot.data();
           if (data && typeof data.itemsJson === 'string') {
             const list: DailyExpenseRecord[] = JSON.parse(data.itemsJson);
+            if (!Array.isArray(list)) return;
+            const currentLocal = getDailyExpenses();
             const deletedIds = getCombinedDeletedIds('dailyExpenses');
             const clean = filterOutTombstonedItems('dailyExpenses', list);
-            const merged = mergeLocalAndCloud(getDailyExpenses(), clean, deletedIds, 'id', true).sort(
+            if (!shouldAcceptRemoteArray(currentLocal.length, clean.length, deletedIds.size > 0 && list.length === 0)) {
+              return;
+            }
+            const merged = mergeLocalAndCloud(currentLocal, clean, deletedIds, 'id', true).sort(
               (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
             );
             saveDailyExpenses(merged);
             onData(merged);
-            pushBulkDataToServerMirror({ dailyExpenses: merged, skipFirestoreWrite: true, skipTombstoneDiff: true }).catch(() => {});
+            if (shouldPushCatalogToMirror('dailyExpenses', merged)) {
+              pushBulkDataToServerMirror({ dailyExpenses: merged, skipFirestoreWrite: true, skipTombstoneDiff: true }).catch(() => {});
+            }
           }
         } catch {
           syncFromLocalMirror([], true);
@@ -2860,34 +2865,6 @@ export function subscribeToCloudDailyExpenses(onData: (expenses: DailyExpenseRec
       }
     );
     unsubs.push(unsubCatalog);
-
-    try {
-      const unsubCol = onSnapshot(
-        collection(db, 'dailyExpenses'),
-        (colSnap) => {
-          if (isRestoreCooldownActive() || colSnap.empty) return;
-          const directExps: DailyExpenseRecord[] = [];
-          colSnap.forEach((d) => {
-            const exp = d.data() as DailyExpenseRecord;
-            if (exp && exp.id) directExps.push(exp);
-          });
-          if (directExps.length > 0) {
-            const deletedIds = getCombinedDeletedIds('dailyExpenses');
-            const clean = filterOutTombstonedItems('dailyExpenses', directExps);
-            const merged = mergeLocalAndCloud(getDailyExpenses(), clean, deletedIds, 'id', true).sort(
-              (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-            );
-            saveDailyExpenses(merged);
-            onData(merged);
-            pushBulkDataToServerMirror({ dailyExpenses: merged, skipFirestoreWrite: true, skipTombstoneDiff: true }).catch(() => {});
-          }
-        },
-        (error) => {
-          handleFirestoreError(error, OperationType.GET, 'dailyExpenses');
-        }
-      );
-      unsubs.push(unsubCol);
-    } catch {}
   }
 
   return () => {
