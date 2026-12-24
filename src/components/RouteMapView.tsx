@@ -181,20 +181,30 @@ function getRouteCenterCoords(routeName?: string): [number, number] {
   return [25.2847, 89.3456];
 }
 
-function hasValidCoords(lat?: number | null, lng?: number | null): boolean {
-  return (
-    typeof lat === 'number' &&
-    typeof lng === 'number' &&
-    !isNaN(lat) &&
-    !isNaN(lng) &&
-    (lat !== 0 || lng !== 0)
-  );
+function parseValidCoords(lat?: number | string | null, lng?: number | string | null): [number, number] | null {
+  if (lat === null || lat === undefined || lng === null || lng === undefined) return null;
+  if (lat === '' || lng === '') return null;
+  const parsedLat = typeof lat === 'number' ? lat : parseFloat(String(lat));
+  const parsedLng = typeof lng === 'number' ? lng : parseFloat(String(lng));
+  if (
+    !Number.isFinite(parsedLat) ||
+    !Number.isFinite(parsedLng) ||
+    Math.abs(parsedLat) > 90 ||
+    Math.abs(parsedLng) > 180 ||
+    (parsedLat === 0 && parsedLng === 0)
+  ) {
+    return null;
+  }
+  return [parsedLat, parsedLng];
+}
+
+function hasValidCoords(lat?: number | string | null, lng?: number | string | null): boolean {
+  return parseValidCoords(lat, lng) !== null;
 }
 
 function getShopCoordinates(shop: Shop, index = 0): [number, number] {
-  if (hasValidCoords(shop.lat, shop.lng)) {
-    return [shop.lat as number, shop.lng as number];
-  }
+  const valid = parseValidCoords(shop.lat, shop.lng);
+  if (valid) return valid;
   const [baseLat, baseLng] = getRouteCenterCoords(shop.routeArea);
   const key = shop.id || shop.name || String(index);
   let hash = 0;
@@ -347,6 +357,8 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
   const [locationError, setLocationError] = useState<string | null>(null);
   const [locationErrorCode, setLocationErrorCode] = useState<number | null>(null);
   const [isUpdatingGPS, setIsUpdatingGPS] = useState<boolean>(false);
+  const [onlyRealGpsShops, setOnlyRealGpsShops] = useState<boolean>(false);
+  const shopListScrollRef = useRef<HTMLDivElement | null>(null);
 
   // Due collection modal inside map
   const [isDueModalOpen, setIsDueModalOpen] = useState<boolean>(false);
@@ -365,6 +377,8 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
   const locationSourceRef = useRef<'gps' | 'network' | 'ip' | null>(locationSource);
   locationSourceRef.current = locationSource;
   const lastRealFixAtRef = useRef<number>(0);
+  const lastFixAccuracyRef = useRef<number>(Infinity);
+  const locateRequestIdRef = useRef<number>(0);
   const permissionDeniedRef = useRef<boolean>(false);
   const liveHeadingRef = useRef<number | null>(liveHeadingDeg);
   liveHeadingRef.current = liveHeadingDeg;
@@ -452,22 +466,50 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
     return shopCoordsMap.get(shop.id)?.coords || getShopCoordinates(shop, 0);
   };
 
-  // Nearest shops sorted by distance if user location is known
+  // Nearest shops sorted strictly by REAL GPS location first (nearest -> farthest),
+  // with shops missing saved GPS pins grouped cleanly at the bottom (never mixed ahead of real shops)
   const nearestShops = useMemo(() => {
     if (!userLocation) return [];
-    return filteredShops
-      .map((s) => {
-        const entry = shopCoordsMap.get(s.id);
-        const [resolvedLat, resolvedLng] = entry ? entry.coords : getShopCoordinates(s, 0);
-        const isExactGps = entry ? entry.isExact : hasValidCoords(s.lat, s.lng);
-        return {
-          ...s,
-          distanceKm: calculateDistanceKm(userLocation.lat, userLocation.lng, resolvedLat, resolvedLng),
-          isApproxCoords: !isExactGps,
-        };
-      })
-      .sort((a, b) => a.distanceKm - b.distanceKm);
-  }, [filteredShops, userLocation, shopCoordsMap]);
+    const mapped = filteredShops.map((s) => {
+      const entry = shopCoordsMap.get(s.id);
+      const [resolvedLat, resolvedLng] = entry ? entry.coords : getShopCoordinates(s, 0);
+      const isExactGps = entry ? entry.isExact : hasValidCoords(s.lat, s.lng);
+      return {
+        ...s,
+        distanceKm: isExactGps
+          ? calculateDistanceKm(userLocation.lat, userLocation.lng, resolvedLat, resolvedLng)
+          : Infinity,
+        approxDistanceKm: calculateDistanceKm(userLocation.lat, userLocation.lng, resolvedLat, resolvedLng),
+        isApproxCoords: !isExactGps,
+      };
+    });
+
+    const filtered = onlyRealGpsShops ? mapped.filter((s) => !s.isApproxCoords) : mapped;
+
+    return filtered.sort((a, b) => {
+      // 1. Always place real GPS shops before shops without saved GPS pins
+      if (a.isApproxCoords !== b.isApproxCoords) {
+        return a.isApproxCoords ? 1 : -1;
+      }
+      // 2. Real GPS shops sorted strictly nearest -> farthest
+      if (!a.isApproxCoords && !b.isApproxCoords) {
+        return a.distanceKm - b.distanceKm;
+      }
+      // 3. Unpinned shops sorted alphabetically by name
+      return String(a.name || '').localeCompare(String(b.name || ''), 'bn');
+    });
+  }, [filteredShops, userLocation, shopCoordsMap, onlyRealGpsShops]);
+
+  const realGpsCounts = useMemo(() => {
+    let real = 0;
+    let missing = 0;
+    filteredShops.forEach((s) => {
+      const isExact = shopCoordsMap.get(s.id)?.isExact ?? hasValidCoords(s.lat, s.lng);
+      if (isExact) real += 1;
+      else missing += 1;
+    });
+    return { real, missing };
+  }, [filteredShops, shopCoordsMap]);
 
   // Initialize Map
   useEffect(() => {
@@ -738,17 +780,41 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
     longitude: number,
     speedKm = 0,
     shouldCenter = false,
-    source: 'gps' | 'network' | 'ip' = 'gps'
+    source: 'gps' | 'network' | 'ip' = 'gps',
+    accuracyMeters?: number
   ) => {
+    const valid = parseValidCoords(latitude, longitude);
+    if (!valid) return;
+    const [safeLat, safeLng] = valid;
+    latitude = safeLat;
+    longitude = safeLng;
+
     const prevSource = locationSourceRef.current;
     // Never overwrite a real GPS/network fix with a rough IP fallback
     if (source === 'ip' && (prevSource === 'gps' || prevSource === 'network')) {
       return;
     }
 
+    // Prevent a coarse network/cell-tower reading (>150m) from overwriting a recent accurate GPS fix (<=50m)
+    const incomingAcc = typeof accuracyMeters === 'number' && Number.isFinite(accuracyMeters)
+      ? accuracyMeters
+      : source === 'gps' ? 25 : source === 'network' ? 300 : 5000;
+    const fixAgeMs = Date.now() - lastRealFixAtRef.current;
+    if (
+      !shouldCenter &&
+      source === 'network' &&
+      prevSource === 'gps' &&
+      fixAgeMs < 30000 &&
+      lastFixAccuracyRef.current <= 50 &&
+      incomingAcc > 150
+    ) {
+      return;
+    }
+
     const upgradedFromIp = prevSource === 'ip' && (source === 'gps' || source === 'network');
     if (source === 'gps' || source === 'network') {
       lastRealFixAtRef.current = Date.now();
+      lastFixAccuracyRef.current = incomingAcc;
       permissionDeniedRef.current = false;
       setLocationError(null);
       setLocationErrorCode(null);
@@ -1013,8 +1079,9 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
         (pos) => {
           gpsInFlightRef.current = false;
           const spd = pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : 0;
-          const src = pos.coords.accuracy && pos.coords.accuracy <= 100 ? 'gps' : 'network';
-          applyUserLocationOnMap(pos.coords.latitude, pos.coords.longitude, spd, false, src);
+          const acc = typeof pos.coords.accuracy === 'number' ? pos.coords.accuracy : undefined;
+          const src = acc !== undefined && acc <= 100 ? 'gps' : 'network';
+          applyUserLocationOnMap(pos.coords.latitude, pos.coords.longitude, spd, false, src, acc);
         },
         (err) => {
           if (err.code === 1) {
@@ -1030,7 +1097,8 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
           navigator.geolocation?.getCurrentPosition(
             (pos2) => {
               gpsInFlightRef.current = false;
-              applyUserLocationOnMap(pos2.coords.latitude, pos2.coords.longitude, 0, false, 'network');
+              const acc2 = typeof pos2.coords.accuracy === 'number' ? pos2.coords.accuracy : undefined;
+              applyUserLocationOnMap(pos2.coords.latitude, pos2.coords.longitude, 0, false, 'network', acc2);
             },
             () => {
               gpsInFlightRef.current = false;
@@ -1048,8 +1116,9 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
         watchIdRef.current = navigator.geolocation.watchPosition(
           (pos) => {
             const spd = pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : 0;
-            const src = pos.coords.accuracy && pos.coords.accuracy <= 100 ? 'gps' : 'network';
-            applyUserLocationOnMap(pos.coords.latitude, pos.coords.longitude, spd, false, src);
+            const acc = typeof pos.coords.accuracy === 'number' ? pos.coords.accuracy : undefined;
+            const src = acc !== undefined && acc <= 100 ? 'gps' : 'network';
+            applyUserLocationOnMap(pos.coords.latitude, pos.coords.longitude, spd, false, src, acc);
           },
           (err) => {
             if (err.code === 1) {
@@ -1101,16 +1170,20 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
     };
   }, [isLiveTracking]);
 
-  // Locate User with multi-stage fallback, accurate error-code messaging & IP fallback protection
+  // Locate User with request-ID race guard, multi-stage fallback & IP fallback protection
   const handleLocateMe = (centerCamera = true) => {
+    const reqId = ++locateRequestIdRef.current;
     setIsLocating(true);
     setLocationError(null);
     setLocationErrorCode(null);
     permissionDeniedRef.current = false;
 
     const tryIPFallback = async (geoErrorCode: number) => {
+      if (reqId !== locateRequestIdRef.current) return;
+      const hasRealFix = () =>
+        locationSourceRef.current === 'gps' || locationSourceRef.current === 'network';
       // Never replace an already-known real GPS/network location with a rough IP estimate
-      if (locationSourceRef.current === 'gps' || locationSourceRef.current === 'network') {
+      if (hasRealFix()) {
         setIsLocating(false);
         setLocationErrorCode(geoErrorCode);
         setLocationError(buildGeolocationErrorMessage(geoErrorCode, false));
@@ -1121,20 +1194,29 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
         const res = await fetch('https://get.geojs.io/v1/ip/geo.json', {
           signal: AbortSignal.timeout(6000),
         });
+        // Re-check after async network fetch in case a real GPS fix arrived in the meantime
+        if (reqId !== locateRequestIdRef.current || hasRealFix()) {
+          setIsLocating(false);
+          return;
+        }
         if (res.ok) {
           const data = await res.json();
-          const ipLat = parseFloat(data.latitude);
-          const ipLng = parseFloat(data.longitude);
-          if (!isNaN(ipLat) && !isNaN(ipLng)) {
+          const validIp = parseValidCoords(data.latitude, data.longitude);
+          if (validIp) {
+            const [ipLat, ipLng] = validIp;
             setIsLocating(false);
             setLocationErrorCode(geoErrorCode);
             setLocationError(buildGeolocationErrorMessage(geoErrorCode, true));
-            applyUserLocationOnMap(ipLat, ipLng, 0, centerCamera, 'ip');
+            applyUserLocationOnMap(ipLat, ipLng, 0, centerCamera, 'ip', 5000);
             return;
           }
         }
       } catch {
         // ignore
+      }
+      if (reqId !== locateRequestIdRef.current || hasRealFix()) {
+        setIsLocating(false);
+        return;
       }
       setIsLocating(false);
       setLocationErrorCode(geoErrorCode);
@@ -1148,37 +1230,47 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
 
     navigator.geolocation.getCurrentPosition(
       (pos) => {
+        if (reqId !== locateRequestIdRef.current) return;
         setIsLocating(false);
         setLocationError(null);
         setLocationErrorCode(null);
-        const src = pos.coords.accuracy && pos.coords.accuracy <= 100 ? 'gps' : 'network';
-        applyUserLocationOnMap(pos.coords.latitude, pos.coords.longitude, 0, centerCamera, src);
+        const acc = typeof pos.coords.accuracy === 'number' ? pos.coords.accuracy : undefined;
+        const src = acc !== undefined && acc <= 100 ? 'gps' : 'network';
+        applyUserLocationOnMap(pos.coords.latitude, pos.coords.longitude, 0, centerCamera, src, acc);
+        if (centerCamera) {
+          shopListScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        }
       },
       (err1) => {
+        if (reqId !== locateRequestIdRef.current) return;
         if (err1.code === 1) {
-          // Site/browser permission is explicitly denied — retrying immediately won't help
           permissionDeniedRef.current = true;
           tryIPFallback(1);
           return;
         }
         navigator.geolocation.getCurrentPosition(
           (pos2) => {
+            if (reqId !== locateRequestIdRef.current) return;
             setIsLocating(false);
             setLocationError(null);
             setLocationErrorCode(null);
-            applyUserLocationOnMap(pos2.coords.latitude, pos2.coords.longitude, 0, centerCamera, 'network');
+            const acc2 = typeof pos2.coords.accuracy === 'number' ? pos2.coords.accuracy : undefined;
+            applyUserLocationOnMap(pos2.coords.latitude, pos2.coords.longitude, 0, centerCamera, 'network', acc2);
+            if (centerCamera) {
+              shopListScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+            }
           },
           (err2) => {
             tryIPFallback(err2.code || err1.code || 3);
           },
-          { enableHighAccuracy: false, timeout: 10000, maximumAge: 120000 }
+          { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
         );
       },
-      { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 }
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
     );
   };
 
-  // High Accuracy Shop GPS Position Updater with fallback
+  // High Accuracy Shop GPS Position Updater with validation and low-accuracy warning
   const handleUpdateShopGPS = (shopId: string) => {
     setLocationError(null);
     setLocationErrorCode(null);
@@ -1187,17 +1279,29 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
       return;
     }
 
-    const applyShopGPS = (latitude: number, longitude: number) => {
+    const applyShopGPS = (latitude: number, longitude: number, accuracyMeters?: number) => {
       setIsUpdatingGPS(false);
-      const preciseLat = Number(latitude.toFixed(6));
-      const preciseLng = Number(longitude.toFixed(6));
+      const valid = parseValidCoords(latitude, longitude);
+      if (!valid) {
+        setLocationError('সঠিক GPS স্থানাঙ্ক পাওয়া যায়নি। আবার চেষ্টা করুন।');
+        return;
+      }
+      const preciseLat = Number(valid[0].toFixed(6));
+      const preciseLng = Number(valid[1].toFixed(6));
+      const src: 'gps' | 'network' =
+        typeof accuracyMeters === 'number' && accuracyMeters <= 100 ? 'gps' : 'network';
 
       if (onUpdateShopCoordinates) {
         onUpdateShopCoordinates(shopId, preciseLat, preciseLng);
         setSelectedShopId(shopId);
-        applyUserLocationOnMap(preciseLat, preciseLng, 0, true, 'gps');
+        applyUserLocationOnMap(preciseLat, preciseLng, 0, true, src, accuracyMeters);
         if (mapInstanceRef.current) {
           mapInstanceRef.current.setView([preciseLat, preciseLng], 17);
+        }
+        if (typeof accuracyMeters === 'number' && accuracyMeters > 250) {
+          setLocationError(
+            `পিন সেভ হয়েছে, তবে সিগন্যাল দুর্বল ছিল (নির্ভুলতা: ±${Math.round(accuracyMeters)} মি.)। খোলা জায়গায় দাঁড়িয়ে আবার "জিপিএস পিন" চাপলে আরও সঠিক হবে।`
+          );
         }
       }
     };
@@ -1205,7 +1309,7 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
     setIsUpdatingGPS(true);
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        applyShopGPS(pos.coords.latitude, pos.coords.longitude);
+        applyShopGPS(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy);
       },
       (err1) => {
         if (err1.code === 1) {
@@ -1217,17 +1321,17 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
         }
         navigator.geolocation.getCurrentPosition(
           (pos2) => {
-            applyShopGPS(pos2.coords.latitude, pos2.coords.longitude);
+            applyShopGPS(pos2.coords.latitude, pos2.coords.longitude, pos2.coords.accuracy);
           },
           (err) => {
             setIsUpdatingGPS(false);
             setLocationErrorCode(err.code || 2);
             setLocationError(buildGeolocationErrorMessage(err.code || 2, false));
           },
-          { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
+          { enableHighAccuracy: false, timeout: 10000, maximumAge: 0 }
         );
       },
-      { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 }
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
     );
   };
 
@@ -2023,9 +2127,9 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
               </div>
             )}
 
-            {/* Compact Map Legend Pill (bottom-left, stays clear of zoom controls on bottom-right) */}
+            {/* Compact Map Legend Pill (bottom-left above Leaflet attribution bar, clear of zoom controls) */}
             {(!isFullScreenMap || !selectedShop || isBottomCardMinimized) && (
-              <div className="absolute bottom-3 left-3 z-[400] bg-white/95 backdrop-blur-xs px-2.5 py-1 rounded-xl border border-neutral-200 shadow-xs text-[10px] font-bold flex items-center gap-2 pointer-events-auto">
+              <div className="absolute bottom-7 left-2 z-[400] bg-white/95 backdrop-blur-xs px-2.5 py-1 rounded-xl border border-neutral-200 shadow-xs text-[10px] font-bold flex items-center gap-2 pointer-events-auto">
                 <span className="flex items-center gap-1 text-rose-600">
                   <span className="w-2 h-2 rounded-full bg-rose-600" />
                   বকেয়া
@@ -2379,115 +2483,177 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
         {/* Right: Route Shops List & Nearest Shops */}
         <div className="lg:col-span-4 xl:col-span-3 space-y-2.5">
           <div className="bg-white rounded-2xl p-3 border border-neutral-200/90 shadow-xs">
-            <h4 className="text-xs font-bold text-neutral-800 uppercase tracking-wider mb-2 flex items-center justify-between">
-              <span>
-                {userLocation
-                  ? locationSource === 'ip'
-                    ? 'দোকানসমূহ (আনুমানিক দূরত্ব)'
-                    : 'নিকটবর্তী দোকানসমূহ (দূরত্ব অনুযায়ী)'
-                  : 'রুটের দোকান তালিকা'}
+            <div className="flex items-start justify-between gap-2 mb-2">
+              <div className="min-w-0">
+                <h4 className="text-xs font-bold text-neutral-800 leading-tight">
+                  {userLocation
+                    ? locationSource === 'ip'
+                      ? 'দোকানসমূহ (আনুমানিক অবস্থান)'
+                      : 'নিকটবর্তী দোকান (রিয়েল দূরত্ব অনুযায়ী)'
+                    : 'রুটের দোকান তালিকা'}
+                </h4>
+                {userLocation && (
+                  <p className="text-[10px] text-neutral-500 font-semibold mt-0.5">
+                    রিয়েল GPS: <strong className="text-emerald-700">{realGpsCounts.real}টি</strong>
+                    {realGpsCounts.missing > 0 && (
+                      <>
+                        {' '}• পিন নেই: <strong className="text-amber-700">{realGpsCounts.missing}টি</strong>
+                      </>
+                    )}
+                  </p>
+                )}
+              </div>
+              <span className="text-[11px] text-neutral-500 font-bold shrink-0">
+                ({(userLocation ? nearestShops : filteredShops).length})
               </span>
-              <span className="text-neutral-400 font-normal">({filteredShops.length})</span>
-            </h4>
+            </div>
 
-            <div className="space-y-2 max-h-[440px] overflow-y-auto pr-1">
-              {(userLocation ? nearestShops : filteredShops).map((shop) => {
+            {userLocation && realGpsCounts.missing > 0 && (
+              <div className="flex items-center gap-1.5 mb-2 text-[10px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setOnlyRealGpsShops(false)}
+                  className={`px-2 py-1 rounded-lg cursor-pointer transition-colors ${
+                    !onlyRealGpsShops
+                      ? 'bg-neutral-900 text-white'
+                      : 'bg-neutral-100 text-neutral-600 hover:bg-neutral-200'
+                  }`}
+                >
+                  সব ({filteredShops.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOnlyRealGpsShops(true)}
+                  className={`px-2 py-1 rounded-lg cursor-pointer transition-colors ${
+                    onlyRealGpsShops
+                      ? 'bg-emerald-700 text-white'
+                      : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                  }`}
+                >
+                  শুধু রিয়েল GPS ({realGpsCounts.real})
+                </button>
+              </div>
+            )}
+
+            <div ref={shopListScrollRef} className="space-y-2 max-h-[440px] overflow-y-auto pr-1">
+              {(userLocation ? nearestShops : filteredShops).map((shop, idx, arr) => {
                 const isSelected = selectedShop?.id === shop.id;
                 const shopDue = Number(shop.previousDue) || 0;
-                const isApprox = Boolean((shop as any).isApproxCoords) || locationSource === 'ip';
+                const isUnpinned = Boolean((shop as any).isApproxCoords);
+                const isIpSource = locationSource === 'ip';
+                const prevUnpinned = idx > 0 ? Boolean((arr[idx - 1] as any).isApproxCoords) : false;
+                const showUnpinnedDivider =
+                  Boolean(userLocation) && !onlyRealGpsShops && isUnpinned && !prevUnpinned && realGpsCounts.real > 0;
                 const distanceText =
-                  'distanceKm' in shop
+                  !isUnpinned && 'distanceKm' in shop && Number.isFinite((shop as any).distanceKm)
                     ? (shop as any).distanceKm < 1
                       ? `${Math.round((shop as any).distanceKm * 1000)} মি.`
-                      : `${(shop as any).distanceKm.toFixed(1)} কি.মি.`
+                      : `${(shop as any).distanceKm.toFixed(2)} কি.মি.`
                     : null;
 
                 return (
-                  <div
-                    key={shop.id}
-                    onClick={() => handleFocusShop(shop)}
-                    className={`p-2.5 rounded-xl border transition-all cursor-pointer ${
-                      isSelected
-                        ? 'border-emerald-600 bg-emerald-50/70 shadow-xs'
-                        : 'border-neutral-200 hover:border-neutral-300 bg-white'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-1">
-                      <div className="min-w-0">
-                        <h5 className="font-bold text-xs text-neutral-900 truncate">
-                          {shop.name}
-                        </h5>
-                        <p className="text-[11px] text-neutral-500 truncate">{shop.routeArea || 'রুট নেই'}</p>
+                  <React.Fragment key={shop.id}>
+                    {showUnpinnedDivider && (
+                      <div className="pt-2 pb-1 flex items-center gap-2 text-[10px] font-bold text-amber-800">
+                        <span className="h-px flex-1 bg-amber-200" />
+                        <span>GPS পিন যুক্ত করা হয়নি ({realGpsCounts.missing}টি)</span>
+                        <span className="h-px flex-1 bg-amber-200" />
                       </div>
+                    )}
+                    <div
+                      onClick={() => handleFocusShop(shop)}
+                      className={`p-2.5 rounded-xl border transition-all cursor-pointer ${
+                        isSelected
+                          ? 'border-emerald-600 bg-emerald-50/70 shadow-xs'
+                          : isUnpinned && userLocation
+                          ? 'border-amber-200/80 hover:border-amber-300 bg-amber-50/30'
+                          : 'border-neutral-200 hover:border-neutral-300 bg-white'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-1">
+                        <div className="min-w-0">
+                          <h5 className="font-bold text-xs text-neutral-900 truncate">
+                            {shop.name}
+                          </h5>
+                          <p className="text-[11px] text-neutral-500 truncate">{shop.routeArea || 'রুট নেই'}</p>
+                        </div>
 
-                      <div className="text-right shrink-0">
-                        <span
-                          className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded ${
-                            shopDue > 0
-                              ? 'bg-rose-100 text-rose-700'
-                              : 'bg-emerald-100 text-emerald-700'
-                          }`}
-                        >
-                          {shopDue > 0 ? `৳${shopDue.toLocaleString()}` : 'পরিশোধিত'}
-                        </span>
-                        {distanceText && (
-                          <p
-                            className={`text-[10px] font-bold mt-0.5 ${
-                              locationSource === 'ip' ? 'text-amber-600' : 'text-blue-600'
+                        <div className="text-right shrink-0">
+                          <span
+                            className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded ${
+                              shopDue > 0
+                                ? 'bg-rose-100 text-rose-700'
+                                : 'bg-emerald-100 text-emerald-700'
                             }`}
                           >
-                            {isApprox ? `~${distanceText}` : distanceText}
-                          </p>
+                            {shopDue > 0 ? `৳${shopDue.toLocaleString()}` : 'পরিশোধিত'}
+                          </span>
+                          {distanceText ? (
+                            <p
+                              className={`text-[10px] font-bold mt-0.5 ${
+                                isIpSource ? 'text-amber-600' : 'text-blue-700'
+                              }`}
+                            >
+                              {isIpSource ? `~${distanceText}` : distanceText}
+                            </p>
+                          ) : (
+                            isUnpinned &&
+                            userLocation && (
+                              <p className="text-[9.5px] font-bold mt-0.5 text-amber-700">
+                                GPS পিন নেই
+                              </p>
+                            )
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="mt-2 pt-1.5 border-t border-neutral-100 flex items-center justify-between text-[11px]">
+                        {shop.phone ? (
+                          <a
+                            href={`tel:${shop.phone}`}
+                            onClick={(e) => e.stopPropagation()}
+                            className="text-neutral-600 hover:text-emerald-700 flex items-center gap-1"
+                          >
+                            <Phone className="w-3 h-3 text-neutral-400" />
+                            <span>{shop.phone}</span>
+                          </a>
+                        ) : (
+                          <span className="text-neutral-400 flex items-center gap-1">
+                            <Phone className="w-3 h-3 text-neutral-300" />
+                            <span>নম্বর নেই</span>
+                          </span>
                         )}
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              drawDirectionRoute(shop, false);
+                              openExternalLinkSafe(getDirectionsUrl(shop));
+                            }}
+                            className="font-bold text-blue-600 hover:text-blue-800 flex items-center gap-0.5 cursor-pointer"
+                            title="গুগল ম্যাপে দিকনির্দেশনা দেখুন"
+                          >
+                            <NavIcon className="w-2.5 h-2.5" />
+                            <span>ডিরেকশন</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectShopForOrder(shop.id);
+                            }}
+                            className="font-bold text-emerald-700 hover:text-emerald-900 flex items-center gap-0.5"
+                          >
+                            <span>অর্ডার</span>
+                            <ArrowRight className="w-3 h-3" />
+                          </button>
+                        </div>
                       </div>
                     </div>
-
-                    <div className="mt-2 pt-1.5 border-t border-neutral-100 flex items-center justify-between text-[11px]">
-                      {shop.phone ? (
-                        <a
-                          href={`tel:${shop.phone}`}
-                          onClick={(e) => e.stopPropagation()}
-                          className="text-neutral-600 hover:text-emerald-700 flex items-center gap-1"
-                        >
-                          <Phone className="w-3 h-3 text-neutral-400" />
-                          <span>{shop.phone}</span>
-                        </a>
-                      ) : (
-                        <span className="text-neutral-400 flex items-center gap-1">
-                          <Phone className="w-3 h-3 text-neutral-300" />
-                          <span>নম্বর নেই</span>
-                        </span>
-                      )}
-
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            drawDirectionRoute(shop, false);
-                            openExternalLinkSafe(getDirectionsUrl(shop));
-                          }}
-                          className="font-bold text-blue-600 hover:text-blue-800 flex items-center gap-0.5 cursor-pointer"
-                          title="গুগল ম্যাপে দিকনির্দেশনা দেখুন"
-                        >
-                          <NavIcon className="w-2.5 h-2.5" />
-                          <span>ডিরেকশন</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelectShopForOrder(shop.id);
-                          }}
-                          className="font-bold text-emerald-700 hover:text-emerald-900 flex items-center gap-0.5"
-                        >
-                          <span>অর্ডার</span>
-                          <ArrowRight className="w-3 h-3" />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
+                  </React.Fragment>
                 );
               })}
             </div>

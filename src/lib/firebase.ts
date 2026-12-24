@@ -2036,7 +2036,7 @@ export async function saveShopToCloud(shop: Shop) {
     enqueueOfflineAction('upsert', 'shops', shopWithTime.id, cleaned);
   }
 
-  if (!isFirestoreQuotaExhausted()) {
+  if (!isFirestoreWriteQuotaExhausted()) {
     setDoc(doc(db, 'shops', shopWithTime.id), cleaned).catch((error) => {
       enqueueOfflineAction('upsert', 'shops', shopWithTime.id, cleaned);
       handleFirestoreError(error, OperationType.WRITE, path);

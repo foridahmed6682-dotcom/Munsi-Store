@@ -345,42 +345,60 @@ export const CustomerStoreView: React.FC<CustomerStoreViewProps> = ({
 
   // GPS Auto-Fill Handler ("লোকেশন ট্র্যাক করুন")
   const handleDetectGpsLocation = () => {
-    if (!navigator.geolocation) {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
       setFormErrors((prev) => ({ ...prev, address: 'আপনার ব্রাউজারে জিপিএস সাপোর্ট নেই' }));
       return;
     }
     setIsLocatingGps(true);
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        const { latitude, longitude } = pos.coords;
-        try {
-          const res = await fetch(
-            `https://nominatim.openstreetmap.org/reverse?format=json&lat=${latitude}&lon=${longitude}&accept-language=bn`
-          );
-          const data = await res.json();
-          if (data?.display_name) {
-            const parts = data.display_name.split(',').slice(0, 4).join(', ');
-            setCustomerAddress(parts);
-            setAccAddress(parts);
-          } else {
-            const coordsStr = `GPS: ${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
-            setCustomerAddress((prev) => (prev ? `${prev} (${coordsStr})` : coordsStr));
-          }
-        } catch {
+
+    const resolveCoords = async (latitude: number, longitude: number) => {
+      try {
+        const res = await fetch(
+          `https://nominatim.openstreetmap.org/reverse?format=json&lat=${latitude}&lon=${longitude}&accept-language=bn`,
+          { signal: AbortSignal.timeout(7000) }
+        );
+        const data = await res.json();
+        if (data?.display_name) {
+          const parts = data.display_name.split(',').slice(0, 4).join(', ');
+          setCustomerAddress(parts);
+          setAccAddress(parts);
+        } else {
           const coordsStr = `GPS: ${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
           setCustomerAddress((prev) => (prev ? `${prev} (${coordsStr})` : coordsStr));
-        } finally {
-          setIsLocatingGps(false);
         }
-      },
-      () => {
+      } catch {
+        const coordsStr = `GPS: ${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
+        setCustomerAddress((prev) => (prev ? `${prev} (${coordsStr})` : coordsStr));
+      } finally {
         setIsLocatingGps(false);
-        setFormErrors((prev) => ({
-          ...prev,
-          address: 'লোকেশন পারমিশন পাওয়া যায়নি। ফোনের GPS চালু করে আবার চেষ্টা করুন।',
-        }));
+      }
+    };
+
+    const handleGeoErr = (code: number) => {
+      setIsLocatingGps(false);
+      const msg =
+        code === 1
+          ? 'ব্রাউজারের লোকেশন অনুমতি (Permission) বন্ধ আছে। সাইট সেটিংস থেকে Allow করুন।'
+          : code === 3
+          ? 'GPS সিগন্যাল পেতে দেরি হয়েছে। খোলা জায়গায় গিয়ে আবার চেষ্টা করুন।'
+          : 'লোকেশন সিগন্যাল পাওয়া যায়নি। ফোনের GPS চালু করে আবার চেষ্টা করুন।';
+      setFormErrors((prev) => ({ ...prev, address: msg }));
+    };
+
+    navigator.geolocation.getCurrentPosition(
+      (pos) => resolveCoords(pos.coords.latitude, pos.coords.longitude),
+      (err1) => {
+        if (err1.code === 1) {
+          handleGeoErr(1);
+          return;
+        }
+        navigator.geolocation.getCurrentPosition(
+          (pos2) => resolveCoords(pos2.coords.latitude, pos2.coords.longitude),
+          (err2) => handleGeoErr(err2.code || err1.code || 2),
+          { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
+        );
       },
-      { enableHighAccuracy: true, timeout: 10000 }
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
     );
   };
 

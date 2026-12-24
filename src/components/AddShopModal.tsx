@@ -327,7 +327,7 @@ export const AddShopModal: React.FC<AddShopModalProps> = ({
 
   // Location Permission & Mobile GPS Disabled Popup State
   const [showLocationPermissionPopup, setShowLocationPermissionPopup] = useState(false);
-  const [permissionPopupReason, setPermissionPopupReason] = useState<'denied' | 'gps_off'>('gps_off');
+  const [permissionPopupReason, setPermissionPopupReason] = useState<'denied' | 'gps_off' | 'timeout'>('gps_off');
 
   // Place / Landmark Search inside Map
   const [mapSearchQuery, setMapSearchQuery] = useState('');
@@ -474,9 +474,21 @@ export const AddShopModal: React.FC<AddShopModalProps> = ({
         setAddressAutoFilled(false);
         setIsFetchingAddress(false);
         setCategory(editShop.category || 'জেনারেল স্টোর / মুদি');
-        setLat(editShop.lat);
-        setLng(editShop.lng);
-        setLocationSuccessText(editShop.lat ? 'পূর্বে সংরক্ষিত জিপিএস লোকেশন লোড হয়েছে' : null);
+        const validEditLat =
+          typeof editShop.lat === 'number' && Number.isFinite(editShop.lat) && Math.abs(editShop.lat) <= 90 && (editShop.lat !== 0 || editShop.lng !== 0)
+            ? editShop.lat
+            : undefined;
+        const validEditLng =
+          typeof editShop.lng === 'number' && Number.isFinite(editShop.lng) && Math.abs(editShop.lng) <= 180 && (editShop.lat !== 0 || editShop.lng !== 0)
+            ? editShop.lng
+            : undefined;
+        setLat(validEditLat);
+        setLng(validEditLng);
+        setLocationSuccessText(
+          validEditLat !== undefined && validEditLng !== undefined
+            ? 'পূর্বে সংরক্ষিত জিপিএস লোকেশন লোড হয়েছে'
+            : null
+        );
         setLocationError(null);
         setShowMapPicker(false);
       } else {
@@ -747,21 +759,26 @@ export const AddShopModal: React.FC<AddShopModalProps> = ({
             );
           },
           (err2) => {
-            // Mobile Location / GPS is turned OFF or blocked! Show the Location Permission / Turn On GPS Popup!
             setIsLocating(false);
-            setPermissionPopupReason(err2.code === 1 ? 'denied' : 'gps_off');
+            if (err2.code === 1) {
+              setPermissionPopupReason('denied');
+            } else if (err2.code === 3 || err.code === 3) {
+              setPermissionPopupReason('timeout');
+            } else {
+              setPermissionPopupReason('gps_off');
+            }
             setShowLocationPermissionPopup(true);
           },
           {
             enableHighAccuracy: false,
-            timeout: 4500,
+            timeout: 10000,
             maximumAge: 0,
           }
         );
       },
       {
         enableHighAccuracy: true,
-        timeout: 6000,
+        timeout: 12000,
         maximumAge: 0,
       }
     );
@@ -776,7 +793,12 @@ export const AddShopModal: React.FC<AddShopModalProps> = ({
     if (coordMatch) {
       const parsedLat = parseFloat(coordMatch[1]);
       const parsedLng = parseFloat(coordMatch[2]);
-      if (!isNaN(parsedLat) && !isNaN(parsedLng)) {
+      if (
+        Number.isFinite(parsedLat) &&
+        Number.isFinite(parsedLng) &&
+        Math.abs(parsedLat) <= 90 &&
+        Math.abs(parsedLng) <= 180
+      ) {
         applyLocationCoordinates(parsedLat, parsedLng, `স্থানাঙ্ক অনুযায়ী লোকেশন সেট হয়েছে`, true);
         setPlaceSearchResults([]);
         return;
@@ -791,7 +813,7 @@ export const AddShopModal: React.FC<AddShopModalProps> = ({
       const searchUrl = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(
         q + ', Bangladesh'
       )}&limit=6&addressdetails=1&accept-language=bn,en`;
-      const res = await fetch(searchUrl);
+      const res = await fetch(searchUrl, { signal: AbortSignal.timeout(8000) });
       if (res.ok) {
         const results = await res.json();
         if (Array.isArray(results) && results.length > 0) {
@@ -799,7 +821,12 @@ export const AddShopModal: React.FC<AddShopModalProps> = ({
           const first = results[0];
           const foundLat = parseFloat(first.lat);
           const foundLng = parseFloat(first.lon);
-          if (!isNaN(foundLat) && !isNaN(foundLng)) {
+          if (
+            Number.isFinite(foundLat) &&
+            Number.isFinite(foundLng) &&
+            Math.abs(foundLat) <= 90 &&
+            Math.abs(foundLng) <= 180
+          ) {
             applyLocationCoordinates(foundLat, foundLng, `ম্যাপে "${q}" এর অবস্থান সেট হয়েছে`, true);
           }
         } else {
@@ -1336,17 +1363,25 @@ export const AddShopModal: React.FC<AddShopModalProps> = ({
 
             <div className="space-y-1.5">
               <span className="inline-block text-[10px] font-black uppercase tracking-wider bg-rose-100 text-rose-800 px-2.5 py-0.5 rounded-full">
-                {permissionPopupReason === 'denied' ? 'লোকেশন পারমিশন প্রয়োজন' : 'মোবাইলের জিপিএস বন্ধ'}
+                {permissionPopupReason === 'denied'
+                  ? 'লোকেশন পারমিশন প্রয়োজন'
+                  : permissionPopupReason === 'timeout'
+                  ? 'GPS সিগন্যাল টাইমআউট'
+                  : 'মোবাইলের জিপিএস বন্ধ'}
               </span>
               <h3 className="text-lg font-black text-neutral-900">
                 {permissionPopupReason === 'denied'
                   ? 'লোকেশন পারমিশন (Allow) চালু করুন!'
+                  : permissionPopupReason === 'timeout'
+                  ? 'GPS সিগন্যাল পেতে দেরি হচ্ছে!'
                   : 'মোবাইলের লোকেশন (GPS) চালু করুন!'}
               </h3>
               <p className="text-xs text-neutral-600 leading-relaxed">
                 {permissionPopupReason === 'denied'
                   ? 'দোকানের বর্তমান জিপিএস লোকেশন ও মোড়ের ল্যান্ডমার্ক ঠিকানা অটোমেটিক বসাতে ব্রাউজারের লোকেশন পারমিশন Allow করুন।'
-                  : 'আপনার মোবাইলের Location (GPS) অপশনটি বর্তমানে বন্ধ আছে। জিপিএস লোকেশন নিতে ফোনের লোকেশন অন করুন।'}
+                  : permissionPopupReason === 'timeout'
+                  ? 'ফোনের GPS চালু থাকলেও ঘরের ভেতর সিগন্যাল পেতে সময় লাগছে। খোলা জায়গায় গিয়ে আবার চেষ্টা করুন অথবা ম্যাপে পিন বসান।'
+                  : 'আপনার মোবাইলের Location (GPS) অপশনটি বর্তমানে বন্ধ বা অপ্রাপ্য। জিপিএস লোকেশন নিতে ফোনের লোকেশন অন করুন।'}
               </p>
             </div>
 

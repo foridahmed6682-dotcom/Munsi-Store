@@ -3685,6 +3685,16 @@ export default function App() {
                 }}
                 onRecordDuePayment={handleRecordDuePayment}
                 onUpdateShopCoordinates={(shopId, lat, lng) => {
+                  if (
+                    !Number.isFinite(lat) ||
+                    !Number.isFinite(lng) ||
+                    Math.abs(lat) > 90 ||
+                    Math.abs(lng) > 180 ||
+                    (lat === 0 && lng === 0)
+                  ) {
+                    showToast('সঠিক জিপিএস স্থানাঙ্ক পাওয়া যায়নি', 'error');
+                    return;
+                  }
                   const targetShop = getShops().find((s) => s.id === shopId) || shops.find((s) => s.id === shopId);
                   if (targetShop) {
                     const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
