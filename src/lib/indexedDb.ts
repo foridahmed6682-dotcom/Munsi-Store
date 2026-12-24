@@ -682,43 +682,37 @@ export async function clearAllIndexedDBData(): Promise<boolean> {
 /**
  * Sync all core application data seamlessly to IndexedDB in the background.
  */
-export async function syncAppDataToIndexedDB(data: {
-  products?: any[];
-  shops?: any[];
-  orders?: any[];
-  categories?: any[];
-  suppliers?: any[];
-  routes?: any[];
-  dueCollections?: any[];
-  dailyExpenses?: any[];
-}): Promise<void> {
+export async function syncAppDataToIndexedDB(
+  data: {
+    products?: any[];
+    shops?: any[];
+    orders?: any[];
+    categories?: any[];
+    suppliers?: any[];
+    routes?: any[];
+    dueCollections?: any[];
+    dailyExpenses?: any[];
+  },
+  options?: { allowEmpty?: boolean }
+): Promise<void> {
   if (!isIndexedDBSupported()) return;
+  const allowEmpty = Boolean(options?.allowEmpty);
 
   try {
-    if (data.products && Array.isArray(data.products)) {
-      await saveItemsToIndexedDB('products', data.products);
-    }
-    if (data.shops && Array.isArray(data.shops)) {
-      await saveItemsToIndexedDB('shops', data.shops);
-    }
-    if (data.orders && Array.isArray(data.orders)) {
-      await saveItemsToIndexedDB('orders', data.orders);
-    }
-    if (data.categories && Array.isArray(data.categories)) {
-      await saveItemsToIndexedDB('categories', data.categories);
-    }
-    if (data.suppliers && Array.isArray(data.suppliers)) {
-      await saveItemsToIndexedDB('suppliers', data.suppliers);
-    }
-    if (data.routes && Array.isArray(data.routes)) {
-      await saveItemsToIndexedDB('routes', data.routes);
-    }
-    if (data.dueCollections && Array.isArray(data.dueCollections)) {
-      await saveItemsToIndexedDB('dueCollections', data.dueCollections);
-    }
-    if (data.dailyExpenses && Array.isArray(data.dailyExpenses)) {
-      await saveItemsToIndexedDB('dailyExpenses', data.dailyExpenses);
-    }
+    const syncStore = async (storeName: StoreName, items?: any[]) => {
+      if (!Array.isArray(items)) return;
+      if (items.length === 0 && !allowEmpty) return;
+      await saveItemsToIndexedDB(storeName, items);
+    };
+
+    await syncStore('products', data.products);
+    await syncStore('shops', data.shops);
+    await syncStore('orders', data.orders);
+    await syncStore('categories', data.categories);
+    await syncStore('suppliers', data.suppliers);
+    await syncStore('routes', data.routes);
+    await syncStore('dueCollections', data.dueCollections);
+    await syncStore('dailyExpenses', data.dailyExpenses);
   } catch (err) {
     console.warn('Background sync to IndexedDB failed:', err);
   }

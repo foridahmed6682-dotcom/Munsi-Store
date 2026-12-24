@@ -1,5 +1,5 @@
 // Munsi Store & FMCG Order Booker - Service Worker
-const CACHE_NAME = 'munsi-store-v3';
+const CACHE_NAME = 'munsi-store-v4';
 const IMAGE_CACHE_NAME = 'munsi-images-v1';
 
 self.addEventListener('install', (event) => {
@@ -30,6 +30,25 @@ self.addEventListener('fetch', (event) => {
     url.hostname.includes('firebaseapp.com') ||
     url.hostname.includes('firebaseio.com')
   ) {
+    return;
+  }
+
+  // Network-first with cache fallback for static seed mirror so offline reloads keep latest snapshot
+  if (url.origin === self.location.origin && url.pathname === '/database_seed_mirror.json') {
+    event.respondWith(
+      caches.open(CACHE_NAME).then(async (cache) => {
+        try {
+          const networkRes = await fetch(req);
+          if (networkRes && networkRes.ok) {
+            cache.put(req, networkRes.clone()).catch(() => {});
+          }
+          return networkRes;
+        } catch {
+          const cached = await cache.match(req);
+          return cached || Response.error();
+        }
+      })
+    );
     return;
   }
 

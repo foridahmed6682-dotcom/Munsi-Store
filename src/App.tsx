@@ -63,7 +63,8 @@ import {
   deleteAllStaffAuthorizedEmailsLocal,
   recordDiagnosticEvent,
   prepareDeletedIdsForRestore,
-  getLocalDateISO
+  getLocalDateISO,
+  isStorageHydratedFromIndexedDB
 } from './lib/storage';
 import {
   subscribeToCloudShops,
@@ -357,6 +358,17 @@ export default function App() {
       saveOrders(finalOrders);
     }
 
+    if (!isStorageHydratedFromIndexedDB()) {
+      setUserProfileState(user);
+      if (user?.role) {
+        setActiveSimulatedRole(user.role);
+      } else {
+        setActiveSimulatedRole('customer');
+      }
+      setPendingSyncCount(pending.length);
+      return;
+    }
+
     setProducts(prods);
     setShops(shps);
     setOrders(finalOrders);
@@ -374,7 +386,7 @@ export default function App() {
       setActiveSimulatedRole('customer');
     }
 
-    // High-capacity offline background sync into browser IndexedDB
+    // High-capacity offline background sync into browser IndexedDB (only after hydration completes!)
     syncAppDataToIndexedDB({
       products: prods,
       shops: shps,
