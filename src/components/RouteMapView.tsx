@@ -7,12 +7,10 @@ import {
   Store,
   DollarSign,
   Search,
-  Layers,
   Compass,
   ArrowRight,
   CheckCircle2,
   AlertTriangle,
-  ExternalLink,
   LocateFixed,
   Radio,
   Play,
@@ -32,6 +30,7 @@ import {
   Minimize2,
   HardDrive,
   RefreshCw,
+  Map as MapIcon,
 } from 'lucide-react';
 import { Shop, PaymentMethod, Route } from '../types';
 import { parseBanglaNumber, normalizeBanglaDigits, openExternalLinkSafe } from '../lib/storage';
@@ -39,10 +38,7 @@ import {
   createCachedTileLayer,
   getCachedTileCount,
   clearTileCache,
-  MAPTILER_OUTDOOR_URL,
-  OSM_FALLBACK_URL,
-  ESRI_SATELLITE_URL,
-  ESRI_LABELS_URL,
+  OSM_TILE_URL,
 } from '../utils/mapTileCache';
 
 // ----------------------------------------------------------------------------
@@ -300,11 +296,9 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
   );
   const [directionDistanceText, setDirectionDistanceText] = useState<string | null>(null);
 
-  // Map layer type: MapTiler Outdoor v4 (with Tile Caching) vs Free Satellite vs Street Map
-  const [mapLayerType, setMapLayerType] = useState<'outdoor' | 'satellite' | 'streets'>('outdoor');
+  // OpenStreetMap tile cache counter
   const [cachedTileCount, setCachedTileCount] = useState<number>(0);
   const baseTileLayerRef = useRef<L.TileLayer | null>(null);
-  const labelsTileLayerRef = useRef<L.TileLayer | null>(null);
   const routeCoordinatesRef = useRef<[number, number][]>([]);
   const lastNavigatedTargetIdRef = useRef<string | null>(null);
   const pendingTargetShopRef = useRef<{ shop: Shop; activateTurnByTurn: boolean } | null>(null);
@@ -524,10 +518,10 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
         zoomControl: false,
       });
 
-      // Default MapTiler Outdoor v4 with Tile Caching enabled (saves API requests)
-      const baseLayer = createCachedTileLayer(MAPTILER_OUTDOOR_URL, {
-        fallbackUrl: OSM_FALLBACK_URL,
-        attribution: '&copy; MapTiler &copy; OpenStreetMap contributors',
+      // OpenStreetMap Standard with browser CacheStorage caching for weak-signal/offline use
+      const baseLayer = createCachedTileLayer(OSM_TILE_URL, {
+        attribution:
+          '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors',
         maxZoom: 19,
         enableTileCaching: true,
       }).addTo(map);
@@ -595,7 +589,7 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
     };
   }, []);
 
-  // Invalidate map size whenever fullscreen, turn-by-turn, layer or card minimize state changes
+  // Invalidate map size whenever fullscreen, turn-by-turn, or card minimize state changes
   useEffect(() => {
     if (mapInstanceRef.current) {
       const timer = setTimeout(() => {
@@ -603,60 +597,7 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
       }, 200);
       return () => clearTimeout(timer);
     }
-  }, [isFullScreenMap, isTurnByTurnActive, isBottomCardMinimized, mapLayerType]);
-
-  // Switch Tile Layer between MapTiler Outdoor v4, Free Satellite and Street Map
-  useEffect(() => {
-    const map = mapInstanceRef.current;
-    if (!map) return;
-
-    // Remove existing tile layers
-    if (baseTileLayerRef.current) {
-      map.removeLayer(baseTileLayerRef.current);
-      baseTileLayerRef.current = null;
-    }
-    if (labelsTileLayerRef.current) {
-      map.removeLayer(labelsTileLayerRef.current);
-      labelsTileLayerRef.current = null;
-    }
-
-    if (mapLayerType === 'satellite') {
-      // Free Esri World Imagery Satellite Tiles - Shows real roofs, buildings, trees and houses
-      const satLayer = createCachedTileLayer(ESRI_SATELLITE_URL, {
-        attribution: '&copy; Esri & Earthstar Geographics',
-        maxZoom: 19,
-        enableTileCaching: true,
-      }).addTo(map);
-      baseTileLayerRef.current = satLayer;
-
-      // Overlay road & place labels on top of satellite
-      const labelLayer = createCachedTileLayer(ESRI_LABELS_URL, {
-        attribution: '&copy; Esri World Labels',
-        maxZoom: 19,
-        enableTileCaching: true,
-      }).addTo(map);
-      labelsTileLayerRef.current = labelLayer;
-    } else if (mapLayerType === 'streets') {
-      // Free OpenStreetMap Standard
-      const streetLayer = createCachedTileLayer(OSM_FALLBACK_URL, {
-        attribution: '&copy; OpenStreetMap contributors',
-        maxZoom: 19,
-        enableTileCaching: true,
-      }).addTo(map);
-      baseTileLayerRef.current = streetLayer;
-    } else {
-      // MapTiler Outdoor v4 with Tile Caching (Default - contours, hiking paths, clear roads)
-      const outdoorLayer = createCachedTileLayer(MAPTILER_OUTDOOR_URL, {
-        fallbackUrl: OSM_FALLBACK_URL,
-        attribution: '&copy; MapTiler &copy; OpenStreetMap contributors',
-        maxZoom: 19,
-        enableTileCaching: true,
-      }).addTo(map);
-      baseTileLayerRef.current = outdoorLayer;
-    }
-
-    getCachedTileCount().then(setCachedTileCount);
-  }, [mapLayerType]);
+  }, [isFullScreenMap, isTurnByTurnActive, isBottomCardMinimized]);
 
   // Update Markers when filteredShops change (preserve zoom unless route changed or initial load)
   useEffect(() => {
@@ -686,7 +627,7 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
         : '✓';
       const safeName = shop.name || 'দোকান';
       const shortName = escapeHtml(safeName.length > 14 ? `${safeName.slice(0, 14)}...` : safeName);
-      const borderStyle = isExactGps ? '2px solid white' : '2px dashed rgba(255,255,255,0.92)';
+      const borderStyle = isExactGps ? '1.5px solid #ffffff' : '1.5px dashed rgba(255,255,255,0.92)';
       const approxPrefix = isExactGps ? '' : '<span style="opacity:0.85;margin-right:1px;">~</span>';
 
       const customIcon = L.divIcon({
@@ -704,26 +645,28 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
             <div style="
               background: ${pinColor};
               color: white;
-              font-weight: 800;
-              font-size: 11px;
-              padding: 4px 8px;
-              border-radius: 12px;
-              box-shadow: 0 4px 10px rgba(0,0,0,0.3);
+              font-weight: 700;
+              font-size: 10.5px;
+              line-height: 1.2;
+              padding: 3px 7px;
+              border-radius: 10px;
+              box-shadow: 0 3px 10px rgba(15,23,42,0.26);
               border: ${borderStyle};
               white-space: nowrap;
               display: flex;
               align-items: center;
               gap: 4px;
+              font-variant-numeric: tabular-nums;
             ">
               <span>${approxPrefix}${shortName}</span>
-              <span style="background: rgba(0,0,0,0.25); padding: 1px 4px; border-radius: 6px; font-size: 10px;">${badgeText}</span>
+              <span style="background: rgba(0,0,0,0.22); padding: 1px 4px; border-radius: 5px; font-size: 9.5px;">${badgeText}</span>
             </div>
             <div style="
               width: 0;
               height: 0;
-              border-left: 6px solid transparent;
-              border-right: 6px solid transparent;
-              border-top: 8px solid ${pinColor};
+              border-left: 5px solid transparent;
+              border-right: 5px solid transparent;
+              border-top: 6px solid ${pinColor};
             "></div>
           </div>
         `,
@@ -1684,56 +1627,48 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
 
   return (
     <div className="space-y-3">
-      {/* Top Header & Metrics Bar */}
-      <div className="bg-white rounded-2xl p-3 sm:p-4 border border-neutral-200/90 shadow-xs flex flex-col md:flex-row items-start md:items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold">
-              <Compass className="w-5 h-5 text-emerald-700" />
-            </div>
-            <div>
-              <h2 className="text-base sm:text-lg font-bold text-neutral-900 leading-tight">
-                ফিল্ড রুট ম্যাপ (Free Interactive Map)
-              </h2>
-              <p className="text-xs text-neutral-500">
-                ওপেন-স্ট্রিট ম্যাপ দিয়ে দোকানের অবস্থান, বকেয়া ট্র্যাকিং ও দ্রুত নেভিগেশন
-              </p>
-            </div>
+      {/* Clean Header & Primary GPS Action */}
+      <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-neutral-200/90 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200/80 text-emerald-700 flex items-center justify-center shrink-0">
+            <Compass className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <h2 className="text-base sm:text-lg font-bold text-neutral-900 leading-tight truncate">
+              ফিল্ড রুট ম্যাপ
+            </h2>
+            <p className="text-xs text-neutral-500 mt-0.5 tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+              <span>OpenStreetMap</span>
+              <span aria-hidden="true">·</span>
+              <span>{filteredShops.length}টি দোকান</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-semibold text-rose-700">
+                বকেয়া ৳
+                {filteredShops
+                  .reduce((sum, s) => sum + (Number(s.previousDue) || 0), 0)
+                  .toLocaleString()}
+              </span>
+            </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
-          {/* Live GPS Locate button */}
-          <button
-            type="button"
-            onClick={() => handleLocateMe(true)}
-            disabled={isLocating}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold shadow-xs transition-all disabled:opacity-50 cursor-pointer"
-          >
-            <LocateFixed className={`w-4 h-4 ${isLocating ? 'animate-spin' : ''}`} />
-            <span>{isLocating ? 'লোকেশন ট্র্যাকিং...' : 'আমার অবস্থান (GPS)'}</span>
-          </button>
-
-          {/* Quick Stats */}
-          <div className="flex items-center gap-1.5 text-xs font-semibold bg-neutral-100 px-2.5 py-1.5 rounded-xl border border-neutral-200">
-            <span className="text-neutral-600">দোকান: {filteredShops.length}টি</span>
-            <span className="text-neutral-300">|</span>
-            <span className="text-rose-600">
-              বকেয়া: ৳
-              {filteredShops
-                .reduce((sum, s) => sum + (Number(s.previousDue) || 0), 0)
-                .toLocaleString()}
-            </span>
-          </div>
-        </div>
+        <button
+          type="button"
+          onClick={() => handleLocateMe(true)}
+          disabled={isLocating}
+          className="h-10 sm:h-9 px-4 bg-emerald-700 hover:bg-emerald-800 active:scale-[0.98] text-white rounded-xl text-xs font-bold shadow-xs transition-all disabled:opacity-50 cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 w-full sm:w-auto"
+        >
+          <LocateFixed className={`w-4 h-4 ${isLocating ? 'animate-spin' : ''}`} />
+          <span>{isLocating ? 'অবস্থান খুঁজছে...' : 'আমার অবস্থান'}</span>
+        </button>
       </div>
 
       {locationError && (
         <div
-          className={`text-xs px-3 py-2.5 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 border ${
+          className={`text-xs px-3.5 py-2.5 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border ${
             locationErrorCode === 1
-              ? 'bg-rose-50 border-rose-200 text-rose-800'
-              : 'bg-amber-50 border-amber-200 text-amber-800'
+              ? 'bg-rose-50 border-rose-200 text-rose-900'
+              : 'bg-amber-50 border-amber-200 text-amber-900'
           }`}
         >
           <div className="flex items-start gap-2">
@@ -1742,38 +1677,36 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
                 locationErrorCode === 1 ? 'text-rose-600' : 'text-amber-600'
               }`}
             />
-            <span className="leading-snug">{locationError}</span>
+            <span className="leading-relaxed">{locationError}</span>
           </div>
           <button
             type="button"
             onClick={() => handleLocateMe(true)}
             disabled={isLocating}
-            className="self-start sm:self-center shrink-0 px-2.5 py-1 rounded-lg bg-white border border-current/25 text-[11px] font-bold hover:bg-neutral-50 cursor-pointer disabled:opacity-50"
+            className="self-start sm:self-center shrink-0 h-8 px-3 rounded-lg bg-white border border-neutral-300 text-neutral-800 text-[11px] font-bold hover:bg-neutral-50 cursor-pointer disabled:opacity-50 whitespace-nowrap"
           >
-            {isLocating ? 'খুঁজছে...' : 'পুনরায় GPS খুঁজুন'}
+            {isLocating ? 'খুঁজছে...' : 'পুনরায় চেষ্টা'}
           </button>
         </div>
       )}
 
-      {/* Filter Toolbar */}
-      <div className="bg-white rounded-2xl p-2.5 sm:p-3 border border-neutral-200/90 shadow-xs flex flex-wrap items-center gap-2">
-        {/* Search */}
-        <div className="relative flex-1 min-w-[200px]">
-          <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-neutral-400" />
+      {/* Search & Segmented Filter Toolbar */}
+      <div className="bg-white rounded-2xl p-3 border border-neutral-200/90 shadow-xs space-y-2.5 sm:space-y-0 sm:flex sm:items-center sm:gap-2.5">
+        <div className="relative flex-1 min-w-[180px]">
+          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="ম্যাপে দোকান বা ফোন খুঁজুন..."
-            className="w-full text-xs pl-8 pr-3 py-1.5 rounded-xl border border-neutral-300 text-neutral-900 focus:outline-hidden focus:ring-2 focus:ring-emerald-600"
+            className="w-full h-10 text-xs pl-9 pr-3 rounded-xl border border-neutral-200 bg-neutral-50/70 focus:bg-white text-neutral-900 placeholder:text-neutral-400 focus:outline-hidden focus:ring-2 focus:ring-emerald-600/25 focus:border-emerald-600 transition-colors"
           />
         </div>
 
-        {/* Route Selector */}
         <select
           value={selectedRoute}
           onChange={(e) => setSelectedRoute(e.target.value)}
-          className="text-xs bg-neutral-100 border border-neutral-300 rounded-xl px-2.5 py-1.5 text-neutral-800 font-medium focus:outline-hidden"
+          className="w-full sm:w-auto h-10 text-xs bg-neutral-50 border border-neutral-200 rounded-xl px-3 text-neutral-800 font-semibold focus:outline-hidden focus:ring-2 focus:ring-emerald-600/25 focus:border-emerald-600"
         >
           <option value="all">সকল রুট ({shops.length})</option>
           {routes.map((r) => (
@@ -1783,34 +1716,37 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
           ))}
         </select>
 
-        {/* Due filter chips */}
-        <div className="flex items-center gap-1 text-xs">
+        {/* Clean Segmented Due Filter */}
+        <div className="grid grid-cols-3 sm:flex items-center p-1 bg-neutral-100 rounded-xl gap-1 text-[11px] font-semibold shrink-0">
           <button
+            type="button"
             onClick={() => setDueFilter('ALL')}
-            className={`px-2.5 py-1 rounded-lg font-semibold transition-colors ${
+            className={`h-8 px-2.5 rounded-lg transition-all whitespace-nowrap cursor-pointer tabular-nums ${
               dueFilter === 'ALL'
-                ? 'bg-neutral-800 text-white'
-                : 'bg-neutral-100 text-neutral-600 hover:bg-neutral-200'
+                ? 'bg-white text-neutral-900 shadow-xs font-bold'
+                : 'text-neutral-600 hover:text-neutral-900'
             }`}
           >
             সব ({dueFilterCounts.all})
           </button>
           <button
+            type="button"
             onClick={() => setDueFilter('DUE')}
-            className={`px-2.5 py-1 rounded-lg font-semibold transition-colors ${
+            className={`h-8 px-2.5 rounded-lg transition-all whitespace-nowrap cursor-pointer tabular-nums ${
               dueFilter === 'DUE'
-                ? 'bg-rose-600 text-white'
-                : 'bg-rose-50 text-rose-700 hover:bg-rose-100'
+                ? 'bg-white text-rose-700 shadow-xs font-bold'
+                : 'text-neutral-600 hover:text-rose-700'
             }`}
           >
-            বকেয়া দোকান ({dueFilterCounts.due})
+            বকেয়া ({dueFilterCounts.due})
           </button>
           <button
+            type="button"
             onClick={() => setDueFilter('PAID')}
-            className={`px-2.5 py-1 rounded-lg font-semibold transition-colors ${
+            className={`h-8 px-2.5 rounded-lg transition-all whitespace-nowrap cursor-pointer tabular-nums ${
               dueFilter === 'PAID'
-                ? 'bg-emerald-600 text-white'
-                : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                ? 'bg-white text-emerald-700 shadow-xs font-bold'
+                : 'text-neutral-600 hover:text-emerald-700'
             }`}
           >
             পরিশোধিত ({dueFilterCounts.paid})
@@ -1820,131 +1756,82 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
 
       {/* Main Map & Side List Container */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-        {/* Map Column: Controls bar above + unobstructed Map + Shop Details cleanly below (or overlay in fullscreen only) */}
+        {/* Map Column */}
         <div className="lg:col-span-8 xl:col-span-9 space-y-2.5">
-          {/* Compact Non-Overlapping Map Layer & Cache Bar (always cleanly above the map canvas) */}
+          {/* Single-Row OpenStreetMap Toolbar (never wraps, zero layer clutter) */}
           {!isFullScreenMap && (
-            <div className="bg-white rounded-2xl p-2 border border-neutral-200/90 shadow-xs flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1 text-[11px] font-bold overflow-x-auto">
-                <button
-                  type="button"
-                  onClick={() => setMapLayerType('outdoor')}
-                  className={`px-2.5 py-1.5 rounded-lg transition-all whitespace-nowrap cursor-pointer ${
-                    mapLayerType === 'outdoor'
-                      ? 'bg-emerald-700 text-white shadow-xs'
-                      : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200'
-                  }`}
-                >
-                  আউটডোর
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMapLayerType('satellite')}
-                  className={`px-2.5 py-1.5 rounded-lg transition-all whitespace-nowrap cursor-pointer ${
-                    mapLayerType === 'satellite'
-                      ? 'bg-emerald-700 text-white shadow-xs'
-                      : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200'
-                  }`}
-                >
-                  স্যাটেলাইট
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMapLayerType('streets')}
-                  className={`px-2.5 py-1.5 rounded-lg transition-all flex items-center gap-1 whitespace-nowrap cursor-pointer ${
-                    mapLayerType === 'streets'
-                      ? 'bg-neutral-900 text-white shadow-xs'
-                      : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200'
-                  }`}
-                >
-                  <Layers className="w-3 h-3" />
-                  <span>রোড ম্যাপ</span>
-                </button>
+            <div className="bg-white rounded-2xl px-3 py-2 border border-neutral-200/90 shadow-xs flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-neutral-800 whitespace-nowrap">
+                  <MapIcon className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                  <span>OpenStreetMap</span>
+                </span>
+                <span className="text-neutral-300 text-xs" aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-neutral-500 tabular-nums whitespace-nowrap">
+                  <HardDrive className="w-3 h-3 text-neutral-400 shrink-0" />
+                  <span>ক্যাশ {cachedTileCount}</span>
+                </span>
+                {cachedTileCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await clearTileCache();
+                      setCachedTileCount(0);
+                    }}
+                    className="w-7 h-7 rounded-lg hover:bg-neutral-100 text-neutral-400 hover:text-rose-600 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                    title="অফলাইন ম্যাপ ক্যাশ পরিষ্কার করুন"
+                    aria-label="অফলাইন ম্যাপ ক্যাশ পরিষ্কার করুন"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
 
-              <div className="flex items-center gap-1.5 text-[10px] font-bold">
-                <div className="bg-emerald-950 text-emerald-200 px-2 py-1.5 rounded-lg flex items-center gap-1.5">
-                  <HardDrive className="w-3 h-3 text-emerald-400 shrink-0" />
-                  <span>ক্যাশ: {cachedTileCount}</span>
-                  {cachedTileCount > 0 && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await clearTileCache();
-                        setCachedTileCount(0);
-                      }}
-                      className="text-emerald-400 hover:text-rose-300 cursor-pointer"
-                      title="ম্যাপ টাইল ক্যাশ পরিষ্কার করুন"
-                    >
-                      <RefreshCw className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => setIsFullScreenMap(true)}
-                  className="bg-neutral-100 hover:bg-neutral-200 text-neutral-800 px-2 py-1.5 rounded-lg border border-neutral-200 flex items-center gap-1 cursor-pointer transition-colors"
-                  title="ম্যাপ বড় করে দেখুন (ফুলস্ক্রিন)"
-                >
-                  <Maximize2 className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">ফুলস্ক্রিন</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => setIsFullScreenMap(true)}
+                className="h-8 px-2.5 bg-neutral-50 hover:bg-emerald-50 hover:border-emerald-200 hover:text-emerald-800 text-neutral-700 rounded-xl border border-neutral-200 flex items-center gap-1.5 text-[11px] font-bold cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                title="ম্যাপ বড় করে দেখুন (ফুলস্ক্রিন)"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+                <span>ফুলস্ক্রিন</span>
+              </button>
             </div>
           )}
 
           {/* Map Canvas */}
           <div
-            className={`transition-all duration-300 ${
+            className={`transition-all duration-200 ${
               isFullScreenMap
                 ? 'fixed inset-0 z-[60] w-screen h-screen rounded-none border-0 bg-neutral-200'
-                : `relative bg-neutral-200 rounded-3xl overflow-hidden border border-neutral-300 shadow-sm ${
-                    isTurnByTurnActive ? 'h-[420px] sm:h-[520px]' : 'h-[360px] sm:h-[460px]'
+                : `relative bg-neutral-200 rounded-2xl overflow-hidden border border-neutral-200 shadow-xs ${
+                    isTurnByTurnActive ? 'h-[430px] sm:h-[520px]' : 'h-[370px] sm:h-[470px]'
                   }`
             }`}
           >
             <div ref={mapContainerRef} className="w-full h-full z-0" />
 
-            {/* Fullscreen-only compact top-right layer switcher & exit button */}
+            {/* Fullscreen-only Clean Top-Right Controls */}
             {isFullScreenMap && (
-              <div className="absolute top-3 right-3 z-[450] flex items-center gap-1.5 pointer-events-auto">
-                <div className="bg-white/95 backdrop-blur-xs p-1 rounded-xl border border-neutral-200 shadow-md flex items-center gap-1 text-[10px] font-bold">
-                  <button
-                    type="button"
-                    onClick={() => setMapLayerType('outdoor')}
-                    className={`px-2 py-1 rounded-lg cursor-pointer ${
-                      mapLayerType === 'outdoor' ? 'bg-emerald-700 text-white' : 'text-neutral-700'
-                    }`}
-                  >
-                    আউটডোর
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMapLayerType('satellite')}
-                    className={`px-2 py-1 rounded-lg cursor-pointer ${
-                      mapLayerType === 'satellite' ? 'bg-emerald-700 text-white' : 'text-neutral-700'
-                    }`}
-                  >
-                    স্যাটেলাইট
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMapLayerType('streets')}
-                    className={`px-2 py-1 rounded-lg cursor-pointer ${
-                      mapLayerType === 'streets' ? 'bg-neutral-900 text-white' : 'text-neutral-700'
-                    }`}
-                  >
-                    রোড
-                  </button>
-                </div>
+              <div className="absolute top-3 right-3 z-[450] flex items-center gap-2 pointer-events-auto">
+                <button
+                  type="button"
+                  onClick={() => handleLocateMe(true)}
+                  disabled={isLocating}
+                  className="h-10 w-10 bg-white/95 hover:bg-emerald-50 text-emerald-700 rounded-xl border border-neutral-200/90 shadow-md flex items-center justify-center cursor-pointer transition-colors disabled:opacity-50"
+                  title="আমার অবস্থান"
+                  aria-label="আমার অবস্থান"
+                >
+                  <LocateFixed className={`w-4 h-4 ${isLocating ? 'animate-spin' : ''}`} />
+                </button>
                 <button
                   type="button"
                   onClick={() => setIsFullScreenMap(false)}
-                  className="bg-white/95 hover:bg-neutral-100 text-neutral-900 p-2 rounded-xl border border-neutral-200 shadow-md cursor-pointer"
+                  className="h-10 px-3 bg-white/95 hover:bg-neutral-100 text-neutral-900 rounded-xl border border-neutral-200/90 shadow-md flex items-center gap-1.5 text-xs font-bold cursor-pointer transition-colors"
                   title="ফুলস্ক্রিন বন্ধ করুন"
                 >
                   <Minimize2 className="w-4 h-4" />
+                  <span className="hidden sm:inline">ছোট করুন</span>
                 </button>
               </div>
             )}
@@ -2052,104 +1939,96 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
               </div>
             )}
 
-            {/* Standard Compact Compass Top Banner if Turn-by-Turn is NOT active */}
+            {/* Compact Compass HUD when a shop is selected (turn-by-turn off) */}
             {selectedShop && userLocation && !isTurnByTurnActive && (
               <div
                 className={`absolute left-3 z-[450] animate-in fade-in slide-in-from-top duration-200 ${
-                  isFullScreenMap ? 'top-14 sm:top-3 max-w-[calc(100%-24px)] sm:max-w-xs' : 'top-3 right-3 sm:right-auto sm:max-w-xs'
+                  isFullScreenMap ? 'top-3 right-28 sm:right-auto sm:max-w-xs' : 'top-3 right-3 sm:right-auto sm:max-w-xs'
                 }`}
               >
-                <div className="bg-neutral-900/92 backdrop-blur-md text-white p-2.5 rounded-2xl border border-neutral-700/80 shadow-xl">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <div
-                        className={`w-7 h-7 rounded-full border flex items-center justify-center shrink-0 transition-transform duration-500 ${
-                          locationSource === 'ip'
-                            ? 'bg-amber-500/20 text-amber-400 border-amber-500/40'
-                            : 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40'
-                        }`}
-                        style={{
-                          transform: `rotate(${liveHeadingDeg || 0}deg)`,
-                        }}
-                        title="দোকানের দিকে কম্পাস অভিমুখ"
-                      >
-                        <NavIcon className="w-3.5 h-3.5 fill-current" />
+                <div className="bg-slate-900/90 backdrop-blur-md text-white px-2.5 py-2 rounded-xl border border-white/10 shadow-lg flex items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div
+                      className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-transform duration-300 ${
+                        locationSource === 'ip'
+                          ? 'bg-amber-500/20 text-amber-300'
+                          : 'bg-emerald-500/20 text-emerald-300'
+                      }`}
+                      style={{
+                        transform: `rotate(${liveHeadingDeg || 0}deg)`,
+                      }}
+                      title="দোকানের দিকে অভিমুখ"
+                    >
+                      <NavIcon className="w-3.5 h-3.5 fill-current" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-bold text-white leading-tight truncate">
+                        {locationSource === 'ip'
+                          ? 'আনুমানিক অবস্থান'
+                          : liveDistanceMeters !== null && liveDistanceMeters <= 35
+                          ? 'দোকানের সামনে আছেন'
+                          : liveHeadingDeg !== null
+                          ? getCompassDirectionName(liveHeadingDeg)
+                          : 'অগ্রসর হোন'}
                       </div>
-                      <div className="min-w-0">
-                        <div className="text-[11px] font-black text-white leading-tight truncate">
-                          {locationSource === 'ip'
-                            ? 'আনুমানিক নেটওয়ার্ক অবস্থান'
-                            : liveDistanceMeters !== null && liveDistanceMeters <= 35
-                            ? 'দোকানের সামনে আছেন'
-                            : liveHeadingDeg !== null
-                            ? getCompassDirectionName(liveHeadingDeg)
-                            : 'অগ্রসর হোন'}
-                        </div>
-                        <div
-                          className={`text-[10px] font-bold font-mono truncate ${
-                            locationSource === 'ip' ? 'text-amber-300' : 'text-emerald-400'
-                          }`}
-                        >
-                          {liveDistanceMeters !== null
-                            ? liveDistanceMeters < 1000
-                              ? `${locationSource === 'ip' ? '~' : ''}${liveDistanceMeters} মি. বাকি`
-                              : `${locationSource === 'ip' ? '~' : ''}${(liveDistanceMeters / 1000).toFixed(2)} কিমি বাকি`
-                            : ''}
-                        </div>
+                      <div
+                        className={`text-[10.5px] font-semibold tabular-nums truncate ${
+                          locationSource === 'ip' ? 'text-amber-300' : 'text-emerald-300'
+                        }`}
+                      >
+                        {liveDistanceMeters !== null
+                          ? liveDistanceMeters < 1000
+                            ? `${locationSource === 'ip' ? '~' : ''}${liveDistanceMeters} মি. বাকি`
+                            : `${locationSource === 'ip' ? '~' : ''}${(liveDistanceMeters / 1000).toFixed(2)} কিমি বাকি`
+                          : ''}
                       </div>
                     </div>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (locationSource === 'ip') {
-                          handleLocateMe(true);
-                          return;
-                        }
-                        setAutoFollow(true);
-                        if (mapInstanceRef.current && userLocation) {
-                          mapInstanceRef.current.setView([userLocation.lat, userLocation.lng], 16, { animate: true });
-                        }
-                      }}
-                      className={`shrink-0 px-2 py-1 rounded-xl text-[10px] font-extrabold flex items-center gap-1 cursor-pointer transition-all active:scale-95 ${
-                        locationSource === 'ip'
-                          ? 'bg-amber-500 hover:bg-amber-400 text-neutral-950'
-                          : autoFollow
-                          ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs'
-                          : 'bg-neutral-800 hover:bg-neutral-700 text-neutral-300 border border-neutral-600'
-                      }`}
-                    >
-                      <LocateFixed className="w-3 h-3" />
-                      <span>{locationSource === 'ip' ? 'GPS রিফ্রেশ' : autoFollow ? 'অটো-লক' : 'লক করুন'}</span>
-                    </button>
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (locationSource === 'ip') {
+                        handleLocateMe(true);
+                        return;
+                      }
+                      setAutoFollow(true);
+                      if (mapInstanceRef.current && userLocation) {
+                        mapInstanceRef.current.setView([userLocation.lat, userLocation.lng], 16, { animate: true });
+                      }
+                    }}
+                    className={`shrink-0 h-7 px-2.5 rounded-lg text-[10.5px] font-bold flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+                      locationSource === 'ip'
+                        ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                        : autoFollow
+                        ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                        : 'bg-white/10 hover:bg-white/20 text-white'
+                    }`}
+                  >
+                    <LocateFixed className="w-3 h-3" />
+                    <span>{locationSource === 'ip' ? 'রিফ্রেশ' : autoFollow ? 'অটো-লক' : 'লক'}</span>
+                  </button>
                 </div>
               </div>
             )}
 
-            {/* Compact Map Legend Pill (bottom-left above Leaflet attribution bar, clear of zoom controls) */}
-            {(!isFullScreenMap || !selectedShop || isBottomCardMinimized) && (
-              <div className="absolute bottom-7 left-2 z-[400] bg-white/95 backdrop-blur-xs px-2.5 py-1 rounded-xl border border-neutral-200 shadow-xs text-[10px] font-bold flex items-center gap-2 pointer-events-auto">
-                <span className="flex items-center gap-1 text-rose-600">
+            {/* Legend pill only inside fullscreen when map bottom edge is clear */}
+            {isFullScreenMap && (!selectedShop || isBottomCardMinimized) && (
+              <div className="absolute bottom-7 left-3 z-[400] bg-white/92 backdrop-blur-xs px-2.5 py-1.5 rounded-xl border border-neutral-200/80 shadow-xs text-[10px] font-semibold flex items-center gap-2.5 text-neutral-700 pointer-events-auto">
+                <span className="flex items-center gap-1">
                   <span className="w-2 h-2 rounded-full bg-rose-600" />
                   বকেয়া
                 </span>
-                <span className="flex items-center gap-1 text-emerald-600">
+                <span className="flex items-center gap-1">
                   <span className="w-2 h-2 rounded-full bg-emerald-600" />
                   পরিশোধিত
                 </span>
-                <span className="text-neutral-500" title="যেসব দোকানে GPS সেট করা হয়নি সেগুলোতে ~ চিহ্ন থাকে">
-                  ~ আনুমানিক
-                </span>
+                <span className="text-neutral-500">~ আনুমানিক</span>
                 {userLocation && (
-                  <span
-                    className={`flex items-center gap-1 ${
-                      locationSource === 'ip' ? 'text-amber-600' : 'text-blue-600'
-                    }`}
-                  >
+                  <span className="flex items-center gap-1">
                     <span
                       className={`w-2 h-2 rounded-full ${
-                        locationSource === 'ip' ? 'bg-amber-500' : 'bg-blue-600 animate-pulse'
+                        locationSource === 'ip' ? 'bg-amber-500' : 'bg-emerald-500'
                       }`}
                     />
                     {locationSource === 'ip' ? 'IP' : 'আমি'}
@@ -2160,321 +2039,355 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
 
             {/* Fullscreen-only Floating Minimize/Show controls */}
             {isFullScreenMap && selectedShop && isBottomCardMinimized && (
-              <div className="absolute bottom-11 left-3 z-[450] flex items-center gap-1.5">
+              <div className="absolute bottom-14 left-3 z-[450] flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={handleCloseSelectedShop}
-                  className="px-2.5 py-1.5 bg-neutral-900/90 hover:bg-rose-900 text-white rounded-xl text-xs font-bold shadow-md border border-neutral-700 flex items-center gap-1 cursor-pointer"
+                  className="h-9 px-3 bg-slate-900/90 hover:bg-rose-700 text-white rounded-xl text-xs font-bold shadow-md flex items-center gap-1 cursor-pointer transition-colors"
                 >
-                  <X className="w-3.5 h-3.5 text-rose-400" />
+                  <X className="w-3.5 h-3.5" />
                   <span>বন্ধ</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setIsBottomCardMinimized(false)}
-                  className="px-2.5 py-1.5 bg-white/95 text-neutral-800 rounded-xl text-xs font-bold shadow-md border border-neutral-300 flex items-center gap-1 cursor-pointer"
+                  className="h-9 px-3 bg-white/95 text-neutral-900 rounded-xl text-xs font-bold shadow-md border border-neutral-200 flex items-center gap-1.5 cursor-pointer"
                 >
-                  <Store className="w-3.5 h-3.5 text-emerald-600" />
-                  <span className="truncate max-w-[140px]">{selectedShop.name}</span>
+                  <Store className="w-3.5 h-3.5 text-emerald-700" />
+                  <span className="truncate max-w-[150px]">{selectedShop.name}</span>
                 </button>
               </div>
             )}
           </div>
 
-          {/* SELECTED SHOP CARD: Placed cleanly BELOW map in normal mode (zero overlap!) or bottom sheet in fullscreen */}
+          {/* Unobtrusive Legend Strip BELOW the map canvas (keeps 100% of the map clear) */}
+          {!isFullScreenMap && (
+            <div className="px-1 flex flex-wrap items-center justify-between gap-2 text-[11px] font-medium text-neutral-600">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-rose-600" />
+                  <span>বেশি বকেয়া</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-amber-500" />
+                  <span>বকেয়া</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-emerald-600" />
+                  <span>পরিশোধিত</span>
+                </span>
+                <span className="text-neutral-500">~ পিনহীন আনুমানিক</span>
+              </div>
+              {userLocation && (
+                <span
+                  className={`inline-flex items-center gap-1.5 font-semibold ${
+                    locationSource === 'ip' ? 'text-amber-700' : 'text-emerald-700'
+                  }`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      locationSource === 'ip' ? 'bg-amber-500' : 'bg-emerald-600'
+                    }`}
+                  />
+                  <span>{locationSource === 'ip' ? 'IP আনুমানিক অবস্থান' : 'আমার অবস্থান (লাইভ)'}</span>
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* SELECTED SHOP CARD: Single-elevation clean surface with hairline dividers (no nested cards) */}
           {selectedShop && (!isFullScreenMap || !isBottomCardMinimized) && (
             <div
               className={
                 isFullScreenMap
-                  ? 'fixed bottom-3 left-3 right-3 z-[65] bg-white/98 backdrop-blur-md rounded-2xl p-3 border border-neutral-200 shadow-2xl max-w-xl mx-auto max-h-[42vh] overflow-y-auto'
-                  : 'bg-white rounded-2xl p-3 sm:p-3.5 border border-neutral-200/90 shadow-xs'
+                  ? 'fixed bottom-3 left-3 right-3 z-[65] bg-white/98 backdrop-blur-md rounded-2xl border border-neutral-200 shadow-2xl max-w-xl mx-auto max-h-[44vh] overflow-y-auto'
+                  : 'bg-white rounded-2xl border border-neutral-200/90 shadow-xs overflow-hidden'
               }
             >
-              {/* Live Tracking / Approximate Location Status Banner */}
+              {/* Subtle Live GPS Status Strip */}
               <div
-                className={`mb-2.5 p-2.5 rounded-xl border ${
+                className={`px-3.5 py-2 border-b flex items-center justify-between gap-2 ${
                   locationSource === 'ip'
-                    ? 'bg-amber-50 border-amber-200'
-                    : 'bg-gradient-to-r from-emerald-50 via-teal-50 to-blue-50 border-emerald-200/90'
+                    ? 'bg-amber-50 border-amber-200/80'
+                    : 'bg-emerald-50/60 border-neutral-100'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="relative flex h-2.5 w-2.5 shrink-0">
-                      {isLiveTracking && locationSource !== 'ip' && (
-                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                      )}
-                      <span
-                        className={`relative inline-flex rounded-full h-2.5 w-2.5 ${
-                          locationSource === 'ip'
-                            ? 'bg-amber-500'
-                            : isLiveTracking
-                            ? 'bg-emerald-600'
-                            : 'bg-neutral-400'
-                        }`}
-                      ></span>
-                    </span>
-                    <span
-                      className={`text-[11px] font-black flex items-center gap-1 truncate ${
-                        locationSource === 'ip' ? 'text-amber-900' : 'text-emerald-950'
-                      }`}
-                    >
-                      <Radio
-                        className={`w-3.5 h-3.5 shrink-0 ${
-                          locationSource === 'ip' ? 'text-amber-600' : 'text-emerald-700'
-                        }`}
-                      />
-                      {locationSource === 'ip'
-                        ? 'আনুমানিক IP অবস্থান — সঠিক দূরত্বের জন্য GPS অনুমতি দিন'
+                <div className="flex items-center gap-2 min-w-0">
+                  <Radio
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      locationSource === 'ip'
+                        ? 'text-amber-600'
                         : isLiveTracking
-                        ? 'লাইভ ডিরেকশন সক্রিয় (রিয়েল-টাইম GPS)'
-                        : 'লাইভ ট্র্যাকিং স্থগিত'}
-                    </span>
+                        ? 'text-emerald-700'
+                        : 'text-neutral-400'
+                    }`}
+                  />
+                  <span
+                    className={`text-xs font-semibold truncate ${
+                      locationSource === 'ip' ? 'text-amber-900' : 'text-neutral-800'
+                    }`}
+                  >
+                    {locationSource === 'ip'
+                      ? 'আনুমানিক IP অবস্থান — সঠিক দূরত্বের জন্য GPS অনুমতি দিন'
+                      : isLiveTracking
+                      ? 'লাইভ GPS ডিরেকশন সক্রিয়'
+                      : 'লাইভ ট্র্যাকিং বিরতি'}
+                  </span>
+                </div>
+
+                {locationSource === 'ip' ? (
+                  <button
+                    type="button"
+                    onClick={() => handleLocateMe(true)}
+                    disabled={isLocating}
+                    className="shrink-0 h-7 px-2.5 rounded-lg text-[11px] font-bold border bg-white hover:bg-amber-100 text-amber-900 border-amber-300 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {isLocating ? 'খুঁজছে...' : 'GPS রিফ্রেশ'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setIsLiveTracking((prev) => !prev)}
+                    className="shrink-0 h-7 px-2.5 rounded-lg text-[11px] font-bold border bg-white hover:bg-neutral-50 text-neutral-700 border-neutral-200 flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
+                  >
+                    {isLiveTracking ? (
+                      <>
+                        <Pause className="w-3 h-3 text-neutral-600" />
+                        <span>পজ</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-3 h-3 text-emerald-700" />
+                        <span>চালু</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+
+              {/* Clean Hairline 4-Metric Bar (zero nested boxes, tabular numerals) */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 border-b border-neutral-100 divide-y sm:divide-y-0 sm:divide-x divide-neutral-100">
+                <div className="px-3.5 py-2.5 text-center border-r border-neutral-100 sm:border-r-0">
+                  <span className="text-[11px] text-neutral-500 font-medium block">
+                    {locationSource === 'ip' ? 'আনুমানিক দূরত্ব' : 'দোকানের দূরত্ব'}
+                  </span>
+                  <span
+                    className={`text-sm font-bold tabular-nums block mt-0.5 ${
+                      locationSource === 'ip' ? 'text-amber-700' : 'text-emerald-700'
+                    }`}
+                  >
+                    {liveDistanceMeters !== null
+                      ? liveDistanceMeters < 1000
+                        ? `${liveDistanceMeters} মিটার`
+                        : `${(liveDistanceMeters / 1000).toFixed(2)} কিমি`
+                      : directionDistanceText || 'নির্ণয় হচ্ছে...'}
+                  </span>
+                </div>
+
+                <div className="px-3.5 py-2.5 text-center">
+                  <span className="text-[11px] text-neutral-500 font-medium flex items-center justify-center gap-1">
+                    <Bike className="w-3 h-3 text-neutral-400" />
+                    <span>বাইকে সময়</span>
+                  </span>
+                  <span className="text-sm font-bold text-neutral-900 tabular-nums block mt-0.5">
+                    {roadDurationSeconds !== null && roadDurationSeconds > 0
+                      ? formatDurationBn(roadDurationSeconds / 60)
+                      : liveDistanceMeters !== null
+                      ? formatDurationBn((liveDistanceMeters / 1000 / 22) * 60)
+                      : '—'}
+                  </span>
+                </div>
+
+                <div className="px-3.5 py-2.5 text-center border-r border-neutral-100 sm:border-r-0">
+                  <span className="text-[11px] text-neutral-500 font-medium flex items-center justify-center gap-1">
+                    <Footprints className="w-3 h-3 text-neutral-400" />
+                    <span>হেঁটে সময়</span>
+                  </span>
+                  <span className="text-sm font-bold text-neutral-900 tabular-nums block mt-0.5">
+                    {liveDistanceMeters !== null
+                      ? formatDurationBn((liveDistanceMeters / 1000 / 4.5) * 60)
+                      : '—'}
+                  </span>
+                </div>
+
+                <div className="px-3.5 py-2.5 text-center">
+                  <span className="text-[11px] text-neutral-500 font-medium flex items-center justify-center gap-1">
+                    <Compass className="w-3 h-3 text-neutral-400" />
+                    <span>অভিমুখ</span>
+                  </span>
+                  <span className="text-xs sm:text-sm font-bold text-neutral-900 truncate block mt-0.5">
+                    {liveHeadingDeg !== null ? getCompassDirectionName(liveHeadingDeg) : 'সোজা'}
+                  </span>
+                </div>
+              </div>
+
+              {locationSource !== 'ip' && liveDistanceMeters !== null && liveDistanceMeters <= 35 && (
+                <div className="mx-3.5 mt-3 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>আপনি দোকানের সামনে পৌঁছেছেন — অর্ডার বা বকেয়া আদায় করতে পারেন।</span>
+                </div>
+              )}
+
+              {/* Shop Details & Clean Action Hierarchy */}
+              <div className="p-3.5 sm:p-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                      <h3 className="font-bold text-base text-neutral-900 leading-snug">
+                        {selectedShop.name}
+                      </h3>
+                      <span
+                        className={`text-xs font-bold tabular-nums ${
+                          (Number(selectedShop.previousDue) || 0) > 0
+                            ? 'text-rose-700'
+                            : 'text-emerald-700'
+                        }`}
+                      >
+                        {(Number(selectedShop.previousDue) || 0) > 0
+                          ? `বকেয়া ৳${(Number(selectedShop.previousDue) || 0).toLocaleString()}`
+                          : 'পরিশোধিত'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-neutral-500 mt-1 flex flex-wrap items-center gap-x-1.5">
+                      <span>{selectedShop.ownerName}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{selectedShop.routeArea}</span>
+                    </p>
+                    {selectedShop.address && (
+                      <p className="text-xs text-neutral-600 mt-0.5 flex items-center gap-1 truncate">
+                        <MapPin className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
+                        <span className="truncate">{selectedShop.address}</span>
+                      </p>
+                    )}
+                    {!hasValidCoords(selectedShop.lat, selectedShop.lng) && (
+                      <p className="text-[11px] font-semibold text-amber-800 mt-1.5 inline-flex items-center gap-1">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        <span>আনুমানিক অবস্থান — দোকানের সামনে দাঁড়িয়ে “জিপিএস পিন” চাপুন।</span>
+                      </p>
+                    )}
                   </div>
 
-                  {locationSource === 'ip' ? (
+                  {/* Card Header Actions */}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {isFullScreenMap && isTurnByTurnActive && (
+                      <button
+                        type="button"
+                        onClick={() => setIsBottomCardMinimized(true)}
+                        className="h-8 px-2.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>ম্যাপ</span>
+                      </button>
+                    )}
+
                     <button
                       type="button"
-                      onClick={() => handleLocateMe(true)}
-                      disabled={isLocating}
-                      className="shrink-0 px-2 py-0.5 rounded-lg text-[10px] font-extrabold border bg-white hover:bg-amber-100 text-amber-900 border-amber-300 cursor-pointer disabled:opacity-50"
+                      onClick={() => {
+                        if (isFullScreenMap && isTurnByTurnActive) {
+                          setIsBottomCardMinimized(true);
+                        } else {
+                          handleCloseSelectedShop();
+                        }
+                      }}
+                      className="w-8 h-8 rounded-lg bg-neutral-100 text-neutral-600 hover:bg-neutral-200 flex items-center justify-center cursor-pointer transition-colors"
+                      title="বন্ধ করুন"
+                      aria-label="বন্ধ করুন"
                     >
-                      {isLocating ? 'খুঁজছে...' : 'GPS রিফ্রেশ'}
+                      <X className="w-4 h-4" />
                     </button>
-                  ) : (
+                  </div>
+                </div>
+
+                {/* Action Buttons: 1 Primary CTA + 4 Balanced Secondary Actions */}
+                <div className="mt-3.5 pt-3 border-t border-neutral-100 space-y-2">
+                  <div className="flex gap-2">
                     <button
                       type="button"
-                      onClick={() => setIsLiveTracking((prev) => !prev)}
-                      className="shrink-0 px-2 py-0.5 rounded-lg text-[10px] font-extrabold border bg-white hover:bg-neutral-50 text-neutral-800 border-neutral-300 flex items-center gap-1 cursor-pointer active:scale-95 transition-all"
+                      onClick={() => {
+                        if (isTurnByTurnActive) {
+                          if (isFullScreenMap) setIsBottomCardMinimized(true);
+                        } else {
+                          drawDirectionRoute(selectedShop, true);
+                          if (isFullScreenMap) setIsBottomCardMinimized(true);
+                        }
+                      }}
+                      className={`flex-1 h-11 px-4 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-[0.99] whitespace-nowrap ${
+                        isTurnByTurnActive
+                          ? 'bg-slate-900 text-emerald-300'
+                          : 'bg-emerald-700 hover:bg-emerald-800 text-white shadow-xs'
+                      }`}
                     >
-                      {isLiveTracking ? (
-                        <>
-                          <Pause className="w-3 h-3 text-neutral-600" />
-                          <span>পজ</span>
-                        </>
-                      ) : (
-                        <>
-                          <Play className="w-3 h-3 text-emerald-600" />
-                          <span>চালু</span>
-                        </>
+                      <NavIcon className="w-4 h-4 shrink-0" />
+                      <span>
+                        {isTurnByTurnActive
+                          ? 'লাইভ নেভিগেশন চলছে'
+                          : 'লাইভ নেভিগেশন শুরু করুন'}
+                      </span>
+                      {turnSteps.length > 0 && !isTurnByTurnActive && (
+                        <span className="text-[11px] opacity-80 font-medium tabular-nums">
+                          · {turnSteps.length} মোড়
+                        </span>
                       )}
                     </button>
-                  )}
-                </div>
 
-                {/* Distance & Readable Real-Time Direction Details */}
-                <div className="mt-2 grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-center">
-                  <div className="bg-white/90 p-1.5 rounded-lg border border-neutral-200/70">
-                    <span className="text-[9px] text-neutral-500 font-bold block">
-                      {locationSource === 'ip' ? 'আনুমানিক দূরত্ব' : 'দোকানের দূরত্ব'}
-                    </span>
-                    <span
-                      className={`text-xs sm:text-sm font-black font-mono ${
-                        locationSource === 'ip' ? 'text-amber-700' : 'text-emerald-700'
-                      }`}
-                    >
-                      {liveDistanceMeters !== null
-                        ? liveDistanceMeters < 1000
-                          ? `${liveDistanceMeters} মিটার`
-                          : `${(liveDistanceMeters / 1000).toFixed(2)} কিমি`
-                        : directionDistanceText || 'নির্ণয় হচ্ছে...'}
-                    </span>
+                    {isTurnByTurnActive && (
+                      <button
+                        type="button"
+                        onClick={handleCloseSelectedShop}
+                        className="h-11 px-3.5 rounded-xl text-xs font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      >
+                        <X className="w-4 h-4" />
+                        <span>থামুন</span>
+                      </button>
+                    )}
                   </div>
 
-                  <div className="bg-white/90 p-1.5 rounded-lg border border-neutral-200/70">
-                    <span className="text-[9px] text-neutral-500 font-bold flex items-center justify-center gap-0.5">
-                      <Bike className="w-2.5 h-2.5 text-blue-600" />
-                      বাইকে আনুমানিক
-                    </span>
-                    <span className="text-xs font-black text-blue-700">
-                      {roadDurationSeconds !== null && roadDurationSeconds > 0
-                        ? formatDurationBn(roadDurationSeconds / 60)
-                        : liveDistanceMeters !== null
-                        ? formatDurationBn((liveDistanceMeters / 1000 / 22) * 60)
-                        : '...'}
-                    </span>
-                  </div>
-
-                  <div className="bg-white/90 p-1.5 rounded-lg border border-neutral-200/70">
-                    <span className="text-[9px] text-neutral-500 font-bold flex items-center justify-center gap-0.5">
-                      <Footprints className="w-2.5 h-2.5 text-amber-600" />
-                      হেঁটে আনুমানিক
-                    </span>
-                    <span className="text-xs font-black text-amber-700">
-                      {liveDistanceMeters !== null
-                        ? formatDurationBn((liveDistanceMeters / 1000 / 4.5) * 60)
-                        : '...'}
-                    </span>
-                  </div>
-
-                  <div className="bg-white/90 p-1.5 rounded-lg border border-neutral-200/70">
-                    <span className="text-[9px] text-neutral-500 font-bold flex items-center justify-center gap-0.5">
-                      <Compass className="w-2.5 h-2.5 text-purple-600" />
-                      অভিমুখ (দিক)
-                    </span>
-                    <span className="text-[11px] font-black text-purple-800 truncate block">
-                      {liveHeadingDeg !== null ? getCompassDirectionName(liveHeadingDeg) : 'সোজা'}
-                    </span>
-                  </div>
-                </div>
-
-                {locationSource !== 'ip' && liveDistanceMeters !== null && liveDistanceMeters <= 35 && (
-                  <div className="mt-1.5 px-2 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-extrabold flex items-center justify-center gap-1 animate-pulse">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>🎉 আপনি দোকানে পৌঁছেছেন! বকেয়া আদায় বা অর্ডার সংগ্রহ করুন।</span>
-                  </div>
-                )}
-              </div>
-
-              {/* Shop Header & Info */}
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="font-extrabold text-sm sm:text-base text-neutral-900">
-                      {selectedShop.name}
-                    </h3>
-                    <span
-                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                        (Number(selectedShop.previousDue) || 0) > 0
-                          ? 'bg-rose-100 text-rose-800'
-                          : 'bg-emerald-100 text-emerald-800'
-                      }`}
-                    >
-                      {(Number(selectedShop.previousDue) || 0) > 0
-                        ? `বকেয়া: ৳${(Number(selectedShop.previousDue) || 0).toLocaleString()}`
-                        : 'পরিশোধিত'}
-                    </span>
-                  </div>
-                  <p className="text-xs text-neutral-500 mt-0.5">
-                    মালিক: {selectedShop.ownerName} | {selectedShop.routeArea}
-                  </p>
-                  <p className="text-xs text-neutral-600 mt-0.5 flex items-center gap-1 truncate">
-                    <MapPin className="w-3 h-3 text-neutral-400 shrink-0" />
-                    {selectedShop.address}
-                  </p>
-                  {!hasValidCoords(selectedShop.lat, selectedShop.lng) && (
-                    <p className="text-[10.5px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 mt-1 inline-flex items-center gap-1">
-                      <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
-                      <span>আনুমানিক লোকেশন দেখানো হচ্ছে—দোকানে দাঁড়িয়ে নিচের "জিপিএস পিন" চাপুন।</span>
-                    </p>
-                  )}
-                </div>
-
-                {/* Card Header Actions */}
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {isFullScreenMap && isTurnByTurnActive && (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     <button
                       type="button"
-                      onClick={() => setIsBottomCardMinimized(true)}
-                      className="px-2.5 py-1 rounded-xl bg-emerald-100 hover:bg-emerald-200 text-emerald-900 text-xs font-black flex items-center gap-1 cursor-pointer"
+                      onClick={() => onSelectShopForOrder(selectedShop.id)}
+                      className="h-10 px-2.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200/80 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
                     >
-                      <Eye className="w-3.5 h-3.5 text-emerald-700" />
-                      <span>ম্যাপ</span>
+                      <Store className="w-3.5 h-3.5 shrink-0" />
+                      <span>অর্ডার</span>
                     </button>
-                  )}
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (isFullScreenMap && isTurnByTurnActive) {
-                        setIsBottomCardMinimized(true);
-                      } else {
-                        handleCloseSelectedShop();
-                      }
-                    }}
-                    className="w-7 h-7 rounded-full bg-neutral-100 text-neutral-600 hover:bg-neutral-200 flex items-center justify-center text-xs font-bold cursor-pointer transition-colors"
-                    title="বন্ধ করুন"
-                  >
-                    ✕
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsDueModalOpen(true)}
+                      className="h-10 px-2.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200/90 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <DollarSign className="w-3.5 h-3.5 shrink-0" />
+                      <span>বকেয়া আদায়</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        drawDirectionRoute(selectedShop, false);
+                        openExternalLinkSafe(getDirectionsUrl(selectedShop));
+                      }}
+                      className="h-10 px-2.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-800 border border-neutral-200 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                      title="গুগল ম্যাপে দিকনির্দেশনা খুলুন"
+                    >
+                      <NavIcon className="w-3.5 h-3.5 shrink-0" />
+                      <span>গুগল ম্যাপ</span>
+                    </button>
+
+                    {onUpdateShopCoordinates && (
+                      <button
+                        type="button"
+                        onClick={() => handleUpdateShopGPS(selectedShop.id)}
+                        disabled={isUpdatingGPS}
+                        className="h-10 px-2.5 bg-neutral-900 hover:bg-neutral-800 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                        title="দোকানের সামনে দাঁড়িয়ে লাইভ GPS লোকেশন আপডেট করুন"
+                      >
+                        <LocateFixed className={`w-3.5 h-3.5 shrink-0 ${isUpdatingGPS ? 'animate-spin' : ''}`} />
+                        <span>{isUpdatingGPS ? 'সেট হচ্ছে...' : 'জিপিএস পিন'}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-
-              {/* Action Buttons */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-3 pt-2.5 border-t border-neutral-100">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (isTurnByTurnActive) {
-                      if (isFullScreenMap) setIsBottomCardMinimized(true);
-                    } else {
-                      drawDirectionRoute(selectedShop, true);
-                      if (isFullScreenMap) setIsBottomCardMinimized(true);
-                    }
-                  }}
-                  className={`col-span-2 sm:col-span-4 flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs font-black shadow-sm transition-all cursor-pointer active:scale-95 ${
-                    isTurnByTurnActive
-                      ? 'bg-neutral-900 text-emerald-400 border border-emerald-500'
-                      : 'bg-gradient-to-r from-emerald-700 to-teal-700 hover:from-emerald-600 hover:to-teal-600 text-white shadow-emerald-900/20'
-                  }`}
-                >
-                  <NavIcon className={`w-4 h-4 ${isTurnByTurnActive ? 'text-emerald-400' : 'text-white'}`} />
-                  <span>
-                    {isTurnByTurnActive
-                      ? 'টার্ন-বাই-টার্ন লাইভ নেভিগেশন চলছে'
-                      : 'টার্ন-বাই-টার্ন লাইভ জিপিএস নেভিগেশন শুরু করুন'}
-                  </span>
-                  {turnSteps.length > 0 && !isTurnByTurnActive && (
-                    <span className="text-[10px] bg-white/20 px-1.5 py-0.5 rounded-full font-mono">
-                      {turnSteps.length}টি মোড়
-                    </span>
-                  )}
-                </button>
-
-                {isTurnByTurnActive && (
-                  <button
-                    type="button"
-                    onClick={handleCloseSelectedShop}
-                    className="col-span-2 sm:col-span-4 flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-xl text-xs font-bold bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 transition-colors cursor-pointer active:scale-95"
-                  >
-                    <X className="w-3.5 h-3.5 text-rose-600" />
-                    <span>নেভিগেশন সমাপ্ত করুন</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => onSelectShopForOrder(selectedShop.id)}
-                  className="flex items-center justify-center gap-1 py-2 px-1 bg-emerald-700 hover:bg-emerald-600 text-white font-bold rounded-xl text-[11px] shadow-xs transition-colors cursor-pointer active:scale-95"
-                >
-                  <Store className="w-3.5 h-3.5 shrink-0" />
-                  <span>অর্ডার</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setIsDueModalOpen(true)}
-                  className="flex items-center justify-center gap-1 py-2 px-1 bg-amber-500 hover:bg-amber-400 text-neutral-950 font-bold rounded-xl text-[11px] shadow-xs transition-colors cursor-pointer active:scale-95"
-                >
-                  <DollarSign className="w-3.5 h-3.5 shrink-0" />
-                  <span>বকেয়া আদায়</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    drawDirectionRoute(selectedShop, false);
-                    openExternalLinkSafe(getDirectionsUrl(selectedShop));
-                  }}
-                  className="flex items-center justify-center gap-1 py-2 px-1 bg-neutral-900 hover:bg-neutral-800 text-white font-bold rounded-xl text-[11px] shadow-xs transition-colors cursor-pointer active:scale-95"
-                  title="গুগল ম্যাপে লাইভ টার্ন-বাই-টার্ন নেভিগেশন খুলুন"
-                >
-                  <NavIcon className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-                  <span>গুগল নেভিগেশন</span>
-                </button>
-
-                {onUpdateShopCoordinates && (
-                  <button
-                    type="button"
-                    onClick={() => handleUpdateShopGPS(selectedShop.id)}
-                    disabled={isUpdatingGPS}
-                    className="flex items-center justify-center gap-1 py-2 px-1 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-xl text-[11px] shadow-xs transition-colors disabled:opacity-50 cursor-pointer active:scale-95"
-                    title="দোকানের সামনে দাঁড়িয়ে লাইভ জিপিএস লোকেশন আপডেট করুন"
-                  >
-                    <LocateFixed className={`w-3.5 h-3.5 text-blue-200 shrink-0 ${isUpdatingGPS ? 'animate-spin' : ''}`} />
-                    <span>{isUpdatingGPS ? 'সেট হচ্ছে...' : 'জিপিএস পিন'}</span>
-                  </button>
-                )}
               </div>
             </div>
           )}
@@ -2509,14 +2422,14 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
             </div>
 
             {userLocation && realGpsCounts.missing > 0 && (
-              <div className="flex items-center gap-1.5 mb-2 text-[10px] font-bold">
+              <div className="grid grid-cols-2 p-1 bg-neutral-100 rounded-xl gap-1 mb-2.5 text-[11px] font-semibold">
                 <button
                   type="button"
                   onClick={() => setOnlyRealGpsShops(false)}
-                  className={`px-2 py-1 rounded-lg cursor-pointer transition-colors ${
+                  className={`h-7 px-2 rounded-lg cursor-pointer transition-all tabular-nums whitespace-nowrap ${
                     !onlyRealGpsShops
-                      ? 'bg-neutral-900 text-white'
-                      : 'bg-neutral-100 text-neutral-600 hover:bg-neutral-200'
+                      ? 'bg-white text-neutral-900 shadow-xs font-bold'
+                      : 'text-neutral-600 hover:text-neutral-900'
                   }`}
                 >
                   সব ({filteredShops.length})
@@ -2524,13 +2437,13 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setOnlyRealGpsShops(true)}
-                  className={`px-2 py-1 rounded-lg cursor-pointer transition-colors ${
+                  className={`h-7 px-2 rounded-lg cursor-pointer transition-all tabular-nums whitespace-nowrap ${
                     onlyRealGpsShops
-                      ? 'bg-emerald-700 text-white'
-                      : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                      ? 'bg-white text-emerald-700 shadow-xs font-bold'
+                      : 'text-neutral-600 hover:text-emerald-700'
                   }`}
                 >
-                  শুধু রিয়েল GPS ({realGpsCounts.real})
+                  শুধু GPS ({realGpsCounts.real})
                 </button>
               </div>
             )}

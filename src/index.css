@@ -34,6 +34,51 @@
   display: none;
 }
 
+/* Clean, modern OpenStreetMap / Leaflet controls */
+.leaflet-container {
+  font-family: 'Hind Siliguri', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  background: #e5e7eb;
+}
+.leaflet-control-zoom.leaflet-bar {
+  border: 1px solid rgba(15, 23, 42, 0.12) !important;
+  border-radius: 14px !important;
+  overflow: hidden;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.12) !important;
+  margin-right: 12px !important;
+  margin-bottom: 24px !important;
+}
+.leaflet-control-zoom.leaflet-bar a {
+  width: 38px !important;
+  height: 38px !important;
+  line-height: 38px !important;
+  font-size: 18px !important;
+  font-weight: 600 !important;
+  color: #1e293b !important;
+  background-color: rgba(255, 255, 255, 0.96) !important;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.08) !important;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.leaflet-control-zoom.leaflet-bar a:last-child {
+  border-bottom: none !important;
+}
+.leaflet-control-zoom.leaflet-bar a:hover,
+.leaflet-control-zoom.leaflet-bar a:active {
+  background-color: #ecfdf5 !important;
+  color: #047857 !important;
+}
+.leaflet-control-attribution {
+  font-size: 9px !important;
+  padding: 2px 7px !important;
+  background: rgba(255, 255, 255, 0.86) !important;
+  backdrop-filter: blur(4px);
+  color: #475569 !important;
+  border-top-left-radius: 8px;
+}
+.leaflet-control-attribution a {
+  color: #0f766e !important;
+  text-decoration: none !important;
+}
+
 #global-print-container {
   display: none;
 }
